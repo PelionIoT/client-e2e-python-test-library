@@ -19,7 +19,7 @@
 #   TEST_CMD=(...)                # tests: runs the suite in the image
 #   HOST_TEST_CMD=(...)           # tests: runs the suite from this host instead
 #   TEST_STAGE=no                 # tests: TEST_CMD needs no stage (a library's own tests)
-#   CREDENTIALS=(API_KEY)         # tests: the encrypted izmachine facts make prereqs requires on each cloud, default
+#   CREDENTIALS=(API_KEY)         # tests: the encrypted izmm facts make prereqs requires on each cloud, default
 #                                 # API_KEY; any of API_KEY USER PASSWORD ROOT_USER ROOT_PASSWORD CONFIG_JSON ACCOUNT_ID
 #                                 # KUBECONFIG. The suite receives every one of them the cloud holds.
 #   HOST_TOOLS=("kubectl|hsm setup" "py:yaml|kubeconfig parsing")  # tools and python modules this repo needs on the host
@@ -263,11 +263,11 @@ i_smoke() {
     fi
 }
 
-stage_vm() { # the stage's incus remote and VM, "remote:guest": ./.iz and .izlocal through izmachine
+stage_vm() { # the stage's incus remote and VM, "remote:guest": ./.iz and .izlocal through izmm
     local hit
-    command -v izmachine >/dev/null || die "izmachine is not on PATH; stage $ENV is resolved from .iz through it"
+    command -v izmm >/dev/null || die "izmm is not on PATH; stage $ENV is resolved from .iz through it"
     [[ -f .iz ]] || die "no .iz in $PWD; stages are defined in .iz (make rollout in nucloud installs it)"
-    hit=$(izmachine info "$ENV" --format json -f .iz 2>/dev/null | python3 -c '
+    hit=$(izmm info "$ENV" --format json -f .iz 2>/dev/null | python3 -c '
 import json, sys
 want, raw = sys.argv[1], sys.stdin.read()
 for g in (json.loads(raw).get("guests", []) if raw.strip() else []):
@@ -561,7 +561,7 @@ i_push() {
 }
 
 PREREQ_FAIL=()
-# A test repo's credentials are encrypted izmachine facts on each cloud, read
+# A test repo's credentials are encrypted izmm facts on each cloud, read
 # through nucloud-cloud.py: CREDENTIALS= in nucloud.env names the fields the suite
 # reads (API_KEY USER PASSWORD ROOT_USER ROOT_PASSWORD CONFIG_JSON ACCOUNT_ID
 # KUBECONFIG), as cloud.<field> facts; ACCOUNT=<name> selects cloud.accounts.<name>.*.
@@ -613,7 +613,7 @@ suite_env() { # export NUCLOUD_STAGE, NUCLOUD_API_URL and NUCLOUD_<field> for ev
     done
     extra_accounts
     if wants API_KEY && [[ -z $NUCLOUD_API_KEY ]]; then
-        die "$ENV has no encrypted cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key fact: izmachine fact set $ENV cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key - --secret"
+        die "$ENV has no encrypted cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key fact: izmm fact set $ENV cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key - --secret"
     fi
 }
 tag_env() { # NUCLOUD_TAGS, NUCLOUD_EXCLUDE_TAGS and NUCLOUD_TAG_ARGS: this run's selection in the suite's framework syntax
@@ -784,7 +784,7 @@ chk_tool() { # chk_tool <name> <what needs it> <version command...>: on PATH, wi
     ver=$("${@:3}" 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1) || ver=
     chk_ok "$1" "$path${ver:+ $ver}"
 }
-check_prereqs() { # host tools, then the Docker runtime, then izmachine and each cloud's credentials; exit 1 on a failure
+check_prereqs() { # host tools, then the Docker runtime, then izmm and each cloud's credentials; exit 1 on a failure
     local s v ctx endpoint engine stages prod src remotes r st t name why ref usable=() unusable=() clouds=() started=$SECONDS
     say "prereqs for $REPO: ${#IMAGES[@]} image(s), $PLATFORM${ENV:+, $ENV}"
     chk_ok bash "$BASH $BASH_VERSION"
@@ -838,9 +838,9 @@ check_prereqs() { # host tools, then the Docker runtime, then izmachine and each
     else
         chk_fail context "no docker context; needed by build"
     fi
-    chk_tool izmachine "clouds, kubeconfig, credentials" izmachine --version
+    chk_tool izmm "clouds, kubeconfig, credentials" izmm --version
     [[ $KIND != tests ]] || chk_tool curl "cloud API access check" curl --version
-    if command -v izmachine >/dev/null && stages=$(stage_list 2>&1); then
+    if command -v izmm >/dev/null && stages=$(stage_list 2>&1); then
         stages=$( { printf '%s\n' "$stages" | cut -f1; api_only_stages | cut -f1; } | awk 'NF' | tr '\n' ' '); prod=$(production_stages | tr '\n' ' ')
         if [[ -n $stages ]]; then
             chk_ok stages "${stages% }${prod:+ (production: ${prod% })}"
@@ -855,7 +855,7 @@ check_prereqs() { # host tools, then the Docker runtime, then izmachine and each
             done < <(NUCLOUD_CREDENTIALS="${CREDENTIALS[*]-}" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
                 "${CLOUD[@]}" check "${clouds[@]}" 2>&1)
         fi
-    elif command -v izmachine >/dev/null; then
+    elif command -v izmm >/dev/null; then
         chk_fail stages "$stages"
     fi
     # each stage's incus remote must be registered here; a stage on a remote this machine lacks is noted, not failed

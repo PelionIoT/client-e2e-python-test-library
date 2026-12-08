@@ -5,8 +5,8 @@ Stamped from IzumaNetworks/nucloud templates/nucloud-cloud.py; identical in ever
 repo. makehelp-nucloud.sh calls it. It reads .iz, then .izlocal, as structured
 TOML: a stage is a top-level [machine.<key>] entry with at least one field of its
 own; nested tables (.labels, .facts, .functions, .resources) are that machine's
-metadata. Credentials are encrypted izmachine facts on each cloud, read through
-`izmachine fact get --file`; nothing reads izmachine's store or a credential file.
+metadata. Credentials are encrypted izmm facts on each cloud, read through
+`izmm fact get --file`; nothing reads izmm's store or a credential file.
 
 Commands (tab-separated output):
   stages                  <stage> <file> <remote> <note> per machine
@@ -146,12 +146,12 @@ _FACTS = {}
 
 
 def facts(cloud):
-    """{name: metadata row} for the cloud's facts (`izmachine fact list`); no values."""
+    """{name: metadata row} for the cloud's facts (`izmm fact list`); no values."""
     if cloud not in _FACTS:
-        r = subprocess.run(['izmachine', 'fact', 'list', cloud, '--format', 'json'],
+        r = subprocess.run(['izmm', 'fact', 'list', cloud, '--format', 'json'],
                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if r.returncode:
-            raise Problem('izmachine fact list ' + cloud + ' failed')
+            raise Problem('izmm fact list ' + cloud + ' failed')
         _FACTS[cloud] = {row['name']: row for row in json.loads(r.stdout or '{}').get('facts', [])}
     return _FACTS[cloud]
 
@@ -162,13 +162,13 @@ def read_fact(cloud, name, secret):
     if not row:
         return ''
     if secret and not row.get('secret'):
-        raise Problem(cloud + '/' + name + ' must be an encrypted fact (izmachine fact set --secret)')
+        raise Problem(cloud + '/' + name + ' must be an encrypted fact (izmm fact set --secret)')
     with tempfile.TemporaryDirectory(prefix='nucloud-fact-') as d:
         path = Path(d) / 'value'
-        r = subprocess.run(['izmachine', 'fact', 'get', cloud, name, '--file', str(path), '--format', 'json'],
+        r = subprocess.run(['izmm', 'fact', 'get', cloud, name, '--file', str(path), '--format', 'json'],
                            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         if r.returncode or not path.is_file():
-            raise Problem('izmachine fact get ' + cloud + ' ' + name + ' failed')
+            raise Problem('izmm fact get ' + cloud + ' ' + name + ' failed')
         return path.read_text().rstrip('\n')
 
 
@@ -191,20 +191,20 @@ def api(cloud, root='.'):
 
 def lan_address(cloud, root='.'):
     """The machine's LAN address: the source of its default route (guest.ip is a CNI address on k3s).
-    The guest and its remote come from `izmachine info`, as stage_vm reads them."""
-    info = ['izmachine', 'info', cloud, '--format', 'json'] + (['-f', '.iz'] if (Path(root) / '.iz').is_file() else [])
+    The guest and its remote come from `izmm info`, as stage_vm reads them."""
+    info = ['izmm', 'info', cloud, '--format', 'json'] + (['-f', '.iz'] if (Path(root) / '.iz').is_file() else [])
     r = subprocess.run(info, capture_output=True, text=True, timeout=60, cwd=root, stdin=subprocess.DEVNULL)
     hit = next((g for g in (json.loads(r.stdout).get('guests', []) if not r.returncode and r.stdout.strip() else [])
                 if g.get('definition') == cloud and g.get('remote')), None)
     if not hit:
         raise Problem(cloud + ' kubeconfig names the loopback address and ' + cloud + ' is no machine in .iz or .izlocal')
     guest, remote = hit.get('guest', cloud), hit['remote']
-    r = subprocess.run(['izmachine', 'direct', 'run', guest, '--provider', 'incus', '--remote', remote, '--format', 'json',
+    r = subprocess.run(['izmm', 'direct', 'run', guest, '--provider', 'incus', '--remote', remote, '--format', 'json',
                         '--', 'ip', '-4', 'route', 'get', '1.1.1.1'], capture_output=True, text=True, timeout=180,
                        stdin=subprocess.DEVNULL)
     m = re.search(r'\bsrc (\d+\.\d+\.\d+\.\d+)', json.loads(r.stdout or '{}').get('stdout', '') if not r.returncode else '')
     if not m:
-        raise Problem('cannot read ' + guest + "'s address on " + remote + '; is the VM running? (izmachine list)')
+        raise Problem('cannot read ' + guest + "'s address on " + remote + '; is the VM running? (izmm list)')
     return m.group(1)
 
 
@@ -214,7 +214,7 @@ def write_kubeconfig(cloud, out, root='.'):
     text = read_fact(cloud, 'kubeconfig', secret=True)
     if not text.startswith('apiVersion'):
         raise Problem(cloud + ' has no kubeconfig fact: label the machine class = "kubernetes" with a '
-                      'kubeconfig_path fact, or izmachine fact set ' + cloud + ' kubeconfig --secret')
+                      'kubeconfig_path fact, or izmm fact set ' + cloud + ' kubeconfig --secret')
     if re.search(r'server: https://(127\.0\.0\.1|localhost)[:/]', text):
         text = re.sub(r'server: https://(127\.0\.0\.1|localhost)', 'server: https://' + lan_address(cloud, root), text)
     text = re.sub(r'(?m)^(\s*(?:- )?(?:name|cluster|user)|current-context): default$',
