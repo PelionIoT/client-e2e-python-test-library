@@ -23,6 +23,26 @@ image     = "images:ubuntu/jammy/cloud"
 labels    = { class = "kubernetes", distribution = "k3s" }
 facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
 
+[machine.k3s-ed.required_facts]
+common = { kubeconfig_path = {} }
+kubeconfig = { kubeconfig = { secret = true } }
+api_key = { "cloud.api_key" = { secret = true } }
+account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
+api_url = { "cloud.api_url" = {} }
+account-api_url = { "cloud.accounts.{account}.api_url" = {} }
+admin_user = { "cloud.admin_user" = { secret = true } }
+account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
+admin_password = { "cloud.admin_password" = { secret = true } }
+account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
+root_user = { "cloud.root_user" = { secret = true } }
+account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
+root_password = { "cloud.root_password" = { secret = true } }
+account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
+config_json = { "cloud.config_json" = { secret = true } }
+account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
+account_id = { "cloud.account_id" = { secret = true } }
+account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
+
 # K3s development cloud.
 [machine.k3s-trav-c]
 provider  = "incus"
@@ -35,6 +55,26 @@ resources = { memory = "80GiB", disk = "300GiB" }
 labels    = { class = "kubernetes", distribution = "k3s" }
 facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
 
+[machine.k3s-trav-c.required_facts]
+common = { kubeconfig_path = {} }
+kubeconfig = { kubeconfig = { secret = true } }
+api_key = { "cloud.api_key" = { secret = true } }
+account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
+api_url = { "cloud.api_url" = {} }
+account-api_url = { "cloud.accounts.{account}.api_url" = {} }
+admin_user = { "cloud.admin_user" = { secret = true } }
+account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
+admin_password = { "cloud.admin_password" = { secret = true } }
+account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
+root_user = { "cloud.root_user" = { secret = true } }
+account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
+root_password = { "cloud.root_password" = { secret = true } }
+account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
+config_json = { "cloud.config_json" = { secret = true } }
+account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
+account_id = { "cloud.account_id" = { secret = true } }
+account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
+
 # Production K3s cloud: tests only.
 [machine.k3s-golden]
 provider  = "incus"
@@ -46,6 +86,26 @@ image     = "images:ubuntu/jammy/cloud"
 labels    = { class = "kubernetes", distribution = "k3s" }
 facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
 
+[machine.k3s-golden.required_facts]
+common = { kubeconfig_path = {} }
+kubeconfig = { kubeconfig = { secret = true } }
+api_key = { "cloud.api_key" = { secret = true } }
+account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
+api_url = { "cloud.api_url" = {} }
+account-api_url = { "cloud.accounts.{account}.api_url" = {} }
+admin_user = { "cloud.admin_user" = { secret = true } }
+account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
+admin_password = { "cloud.admin_password" = { secret = true } }
+account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
+root_user = { "cloud.root_user" = { secret = true } }
+account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
+root_password = { "cloud.root_password" = { secret = true } }
+account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
+config_json = { "cloud.config_json" = { secret = true } }
+account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
+account_id = { "cloud.account_id" = { secret = true } }
+account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
+
 # Production Kubernetes (k8s) cloud: tests only, reached at its API endpoint below.
 [machine.staging]
 name      = "izstaging-dm-kmaster2"
@@ -56,6 +116,26 @@ os        = "ubuntu"
 osversion = "22.04"
 labels    = { class = "kubernetes", distribution = "k8s" }
 facts     = { kubeconfig_path = "/etc/kubernetes/admin.conf" }
+
+[machine.staging.required_facts]
+common = { kubeconfig_path = {} }
+kubeconfig = { kubeconfig = { secret = true } }
+api_key = { "cloud.api_key" = { secret = true } }
+account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
+api_url = { "cloud.api_url" = {} }
+account-api_url = { "cloud.accounts.{account}.api_url" = {} }
+admin_user = { "cloud.admin_user" = { secret = true } }
+account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
+admin_password = { "cloud.admin_password" = { secret = true } }
+account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
+root_user = { "cloud.root_user" = { secret = true } }
+account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
+root_password = { "cloud.root_password" = { secret = true } }
+account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
+config_json = { "cloud.config_json" = { secret = true } }
+account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
+account_id = { "cloud.account_id" = { secret = true } }
+account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
 
 [nucloud]
 # Production clouds: stage targets that change a stage (image-load, deploy,

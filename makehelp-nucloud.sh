@@ -133,7 +133,7 @@ fi
 [[ -f nucloud.env ]] || { echo "error: nucloud.env missing" >&2; exit 1; }
 REGISTRY=ghcr.io/izumanetworks
 SECRETS=() SSH=0 PLATFORM=linux/amd64 SMOKE_CMD=() KIND=image SETUP_CMD=() TEST_CMD=() TEST_STAGE=yes
-CREDENTIALS=(API_KEY) EXTRA_ACCOUNTS=() HOST_TOOLS=() PREREQS_CMD=() HOST_SETUP_CMD=() HOST_TEST_CMD=() TEST_FRAMEWORK=none ACCOUNTS=()
+FACT_SETS=() CREDENTIALS=(API_KEY) EXTRA_ACCOUNTS=() HOST_TOOLS=() PREREQS_CMD=() HOST_SETUP_CMD=() HOST_TEST_CMD=() TEST_FRAMEWORK=none ACCOUNTS=()
 # shellcheck disable=SC1091
 source nucloud.env
 ONLY="${ONLY:-}"
@@ -847,13 +847,18 @@ check_prereqs() { # host tools, then the Docker runtime, then izmm and each clou
         else
             chk_fail stages "no [machine.<stage>] in .iz or .izlocal; needed by every stage target"
         fi
-        if [[ $KIND == tests && $TEST_STAGE != no ]]; then
+        if [[ $KIND != tests || $TEST_STAGE != no ]]; then
             if [[ -n $ENV ]]; then clouds=("$ENV"); else read -r -a clouds <<<"$stages"; fi
-            while IFS= read -r st; do
-                [[ $st == *FAIL* ]] && PREREQ_FAIL+=("${st#*FAIL*  }")
-                printf '%s\n' "$st"
-            done < <(NUCLOUD_CREDENTIALS="${CREDENTIALS[*]-}" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
-                "${CLOUD[@]}" check "${clouds[@]}" 2>&1)
+            local credentials= report
+            [[ $KIND != tests ]] || credentials="${CREDENTIALS[*]-}"
+            if (( ${#clouds[@]} )); then
+                if ! report=$(NUCLOUD_CREDENTIALS="$credentials" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_FACT_SETS="${FACT_SETS[*]-}" \
+                    NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
+                    "${CLOUD[@]}" check "${clouds[@]}" 2>&1); then
+                    PREREQ_FAIL+=("stage facts or access")
+                fi
+                printf '%s\n' "$report"
+            fi
         fi
     elif command -v izmm >/dev/null; then
         chk_fail stages "$stages"

@@ -19,11 +19,21 @@ make prereqs             # host tools, the Docker engine, izmm, stages and each 
 tools first, then the Docker engine, then izmm and the stages. In a test
 repo it ends with one line per cloud (`MACHINE=<stage>` checks one) for the
 credentials the suite needs and a read-only API check. It lists every failure
-at the end with the elapsed time, exiting 1. A stage whose incus remote this
-machine lacks is noted, not failed. Output is colored only on a terminal;
+at the end with the elapsed time, exiting 1. Output is colored only on a terminal;
 `NO_COLOR=1` or `COLOR=never` turns color off and `COLOR=always` forces it.
 The helper needs bash 4.3 or newer first on `PATH` (on macOS,
 `brew install bash`).
+
+Run `make prereqs MACHINE=k3s-ed` to check one stage. The installed
+`izmm` must support `izmm fact check`. Nucloud setup installs the CLI.
+The checker reads the machine's `required_facts.common` group from its
+merged `.iz` definition. It verifies availability on this runner and reports
+missing or unencrypted facts by name. Test suites select credential groups
+through `CREDENTIALS` and `ACCOUNT`. To require additional named groups,
+set `FACT_SETS=(group-name)` in the suite's `nucloud.env`. Store shared
+public values in `.iz` and supply operator secrets through `izmm fact set`.
+Suite setup owns device fixtures. A successful fact check verifies local
+availability. The API access check verifies the configured account can sign in.
 
 In a repo that has its own Makefile, `make help` ends with that Makefile's
 targets. Any target nucloud does not define runs the repo's own rule. For one

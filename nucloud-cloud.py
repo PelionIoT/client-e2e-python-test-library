@@ -94,14 +94,14 @@ def machines(root='.'):
         for key, body in table.items():
             if not isinstance(body, dict):
                 continue
-            row = merged.setdefault(key, {'file': '', 'remote': '', 'note': '', 'fields': {}, 'labels': {}, 'facts': {}})
+            row = merged.setdefault(key, {'file': '', 'remote': '', 'note': '', 'fields': {}, 'labels': {}, 'facts': {}, 'required_facts': {}})
             own = {k: v for k, v in body.items() if not isinstance(v, dict)}
             if own:
                 row['file'] = name
                 row['fields'].update(own)
                 if comment.get(key):
                     row['note'] = comment[key]
-            for sub in ('labels', 'facts'):
+            for sub in ('labels', 'facts', 'required_facts'):
                 if isinstance(body.get(sub), dict):
                     row[sub].update(body[sub])
     return {k: v for k, v in merged.items() if v['fields']}
@@ -248,12 +248,39 @@ def line(ok, name, text):
     return ok
 
 
+def declared_check(cloud, declared, wanted, account, root):
+    sets = os.environ.get('NUCLOUD_FACT_SETS', '').split()
+    for field in wanted:
+        name = 'kubeconfig' if field == 'KUBECONFIG' else source(cloud, field)
+        group = ('account-' if name.startswith('cloud.accounts.') else '') + name.split('.')[-1]
+        if group in declared and group not in sets:
+            sets.append(group)
+    args = ['izmm', 'fact', 'check', cloud, '--format', 'json']
+    for group in sets:
+        args.extend(['--set', group])
+    if account:
+        args.extend(['--account', account])
+    result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=120,
+                            stdin=subprocess.DEVNULL)
+    try:
+        report = json.loads(result.stdout)
+        failures = [row['name'] + ' ' + row['status'] for row in report['requirements']
+                    if row['status'] != 'satisfied']
+        if report.get('error'):
+            failures.append(report['error']['reason'])
+        if result.returncode or report['ok'] is not True or failures:
+            raise Problem(', '.join(failures) or 'izmm fact check failed')
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Problem('install izmm with fact check support and retry make prereqs') from exc
+
+
 def check(names, root='.'):
     """One credential line and one access line per cloud; exit status 1 on any failure."""
     wanted = os.environ.get('NUCLOUD_CREDENTIALS', 'API_KEY').split()
     given = os.environ.get('ACCOUNT')
     per_stage = dict(p.split('=', 1) for p in os.environ.get('NUCLOUD_ACCOUNTS', '').split() if '=' in p)
     failed = 0
+    definitions = machines(root)
     for cloud in names:
         account = given or per_stage.get(cloud)  # each stage's own account (ACCOUNTS in nucloud.env)
         if account:
@@ -261,7 +288,11 @@ def check(names, root='.'):
         else:
             os.environ.pop('ACCOUNT', None)
         try:
-            rows = facts(cloud)
+            if cloud in definitions:
+                declared_check(cloud, definitions[cloud]['required_facts'], wanted, account, root)
+            elif cloud not in endpoints(root) or os.environ.get('NUCLOUD_FACT_SETS', '').strip():
+                raise Problem('required facts need a machine definition for ' + cloud)
+            rows = facts(cloud) if wanted else {}
             missing, plain = [], []
             for field in wanted:
                 name = 'kubeconfig' if field == 'KUBECONFIG' else source(cloud, field)
@@ -288,7 +319,7 @@ def check(names, root='.'):
                                        capture_output=True, text=True, timeout=20)
                     if r.returncode or r.stdout.strip() != 'ok':
                         denied.append('kubernetes /readyz')
-            what = ', '.join(f.lower() for f in wanted) or 'no credentials'
+            what = ', '.join(f.lower() for f in wanted) or 'required facts checked'
             if denied:
                 failed += not line(False, cloud, what + ' present; denied: ' + ', '.join(denied))
             else:
