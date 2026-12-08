@@ -1,5 +1,5 @@
 # Clouds for `make prereqs|setup|test|deploy MACHINE=<stage>`; stamped from
-# IzumaNetworks/nucloud templates/iz, identical in every repo. izmachine reads
+# IzumaNetworks/nucloud templates/iz, identical in every repo. izmm reads
 # global.iz, then this file, then the untracked .izlocal beside it; a later layer
 # replaces an earlier one field by field. This file holds the shared clouds, their
 # placement and the production boundary; .izlocal holds private machines and
@@ -8,7 +8,7 @@
 # A Kubernetes cloud carries labels class = "kubernetes" and its distribution,
 # and a kubeconfig_path fact. The class attaches the shared fetchKubeconfig
 # producer from global.iz, which caches the encrypted kubeconfig fact; an
-# operator-supplied `izmachine fact set <stage> kubeconfig --secret` is enough
+# operator-supplied `izmm fact set <stage> kubeconfig --secret` is enough
 # without it. Test credentials are encrypted facts on each cloud
 # (cloud.api_key, cloud.api_url, ...); see docs/nucloud.md.
 

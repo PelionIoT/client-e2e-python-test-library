@@ -32,7 +32,7 @@ images:  ## List the images this repo builds and the tag each gets
 	@./makehelp-nucloud.sh images
 
 .PHONY: prereqs
-prereqs:  ## Check host tools, the Docker runtime, izmachine and each cloud's credentials, one line per check
+prereqs:  ## Check host tools, the Docker runtime, izmm and each cloud's credentials, one line per check
 	@./makehelp-nucloud.sh prereqs
 
 ##@ Build

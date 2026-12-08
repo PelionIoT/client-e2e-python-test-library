@@ -12,11 +12,11 @@ the stages in [nucloud setup](https://github.com/IzumaNetworks/nucloud/blob/main
 
 ```sh
 make help                # targets, the variables they read, this repo's own targets
-make prereqs             # host tools, the Docker engine, izmachine, stages and each cloud's credentials
+make prereqs             # host tools, the Docker engine, izmm, stages and each cloud's credentials
 ```
 
 `make prereqs` prints each check with the tool's path and version: host
-tools first, then the Docker engine, then izmachine and the stages. In a test
+tools first, then the Docker engine, then izmm and the stages. In a test
 repo it ends with one line per cloud (`MACHINE=<stage>` checks one) for the
 credentials the suite needs and a read-only API check. It lists every failure
 at the end with the elapsed time, exiting 1. A stage whose incus remote this
@@ -90,20 +90,20 @@ remote, and lists `k3s-golden` and `staging` under `[nucloud] production`:
 it out of the list, while `running`, `stage-check` and `kubeconfig` read it.
 `.izlocal` beside it holds private machines, such as `k3s-cypress` on the
 `cypressLinux` remote, and local overrides; it is never committed, and is
-created once from the template and left as you edit it. izmachine reads
-`~/.config/izmachine/global.iz`, then `.iz`, then `.izlocal`; a later file
+created once from the template and left as you edit it. izmm reads
+`~/.config/izmm/global.iz`, then `.iz`, then `.izlocal`; a later file
 replaces an earlier one field by field. The helper reads the same files as
 structured TOML (`nucloud-cloud.py`): a stage is a top-level
 `[machine.<stage>]` entry, and its nested `labels`, `facts` and `functions`
 tables are its metadata. A stage that no file defines, a checkout without
-`.iz` and a machine without izmachine on `PATH` each stop the run before
+`.iz` and a machine without izmm on `PATH` each stop the run before
 anything is built or imported.
 
 Each Kubernetes cloud carries `labels = { class = "kubernetes", distribution
 = "k3s" }` (or `"k8s"`) and a `kubeconfig_path` fact. The class attaches the
 shared `fetchKubeconfig` producer in `global.iz`, which caches the cloud's
-kubeconfig as an encrypted izmachine fact; a kubeconfig stored with
-`izmachine fact set <stage> kubeconfig - --secret` is enough without it.
+kubeconfig as an encrypted izmm fact; a kubeconfig stored with
+`izmm fact set <stage> kubeconfig - --secret` is enough without it.
 `deploy` points the kubeconfig at the VM's LAN address. The kubeconfig lives in a private temporary file for the run and is
 never written into the repo. The chart of each release comes from the
 release's newest record in the cluster, and the upgrade keeps the release's
@@ -131,17 +131,17 @@ images link to GitHub.
 A repo whose `nucloud.env` sets `KIND=tests` holds a suite instead of a service:
 
 ```sh
-make prereqs MACHINE=staging # host tools, Docker, izmachine and staging's credentials; changes nothing
+make prereqs MACHINE=staging # host tools, Docker, izmm and staging's credentials; changes nothing
 make setup MACHINE=staging   # create or verify the suite's own fixtures; safe to repeat
 make test MACHINE=staging    # run setup, then the suite against the stage's API
 ```
 
 Without `MACHINE=`, a terminal offers the stages. Credentials are encrypted
-izmachine facts on each cloud, never files: `cloud.api_key`, and for suites
+izmm facts on each cloud, never files: `cloud.api_key`, and for suites
 that log in `cloud.admin_user`, `cloud.admin_password`, `cloud.root_user` and
 `cloud.root_password`; `cloud.api_url` names an API other than
 `https://api.<stage>.izuma.io`. Store one with
-`izmachine fact set <stage> cloud.api_key - --secret`, which reads the value
+`izmm fact set <stage> cloud.api_key - --secret`, which reads the value
 from standard input. `CREDENTIALS=` in `nucloud.env` names the ones
 `make prereqs` requires; the suite receives every one the cloud holds as
 `NUCLOUD_API_KEY`, `NUCLOUD_USER` and so on. `ACCOUNT=<name>` runs as another
