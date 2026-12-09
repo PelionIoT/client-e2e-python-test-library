@@ -9,8 +9,8 @@
 # and a kubeconfig_path fact. The class attaches the shared fetchKubeconfig
 # producer from global.iz, which caches the encrypted kubeconfig fact; an
 # operator-supplied `izmm fact set <stage> kubeconfig --secret` is enough
-# without it. Test credentials are encrypted facts on each cloud
-# (cloud.api_key, cloud.api_url, ...); see docs/nucloud.md.
+# without it. The public API URL belongs to the machine. The runner stores
+# account credentials as encrypted facts. See docs/nucloud.md.
 
 # K3s development cloud.
 [machine.k3s-ed]
@@ -21,7 +21,11 @@ os        = "ubuntu"
 osversion = "22.04"
 image     = "images:ubuntu/jammy/cloud"
 labels    = { class = "kubernetes", distribution = "k3s" }
-facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
+
+[machine.k3s-ed.facts]
+kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
+"cloud.api_url" = "https://api.k3s-ed.izuma.io"
+"cloud.distribution" = "k3s"
 
 [machine.k3s-ed.required_facts]
 common = { kubeconfig_path = {} }
@@ -53,7 +57,11 @@ osversion = "24.04"
 image     = "images:ubuntu/24.04"
 resources = { memory = "80GiB", disk = "300GiB" }
 labels    = { class = "kubernetes", distribution = "k3s" }
-facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
+
+[machine.k3s-trav-c.facts]
+kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
+"cloud.api_url" = "https://api.k3s-trav-c.izuma.io"
+"cloud.distribution" = "k3s"
 
 [machine.k3s-trav-c.required_facts]
 common = { kubeconfig_path = {} }
@@ -84,7 +92,11 @@ os        = "ubuntu"
 osversion = "22.04"
 image     = "images:ubuntu/jammy/cloud"
 labels    = { class = "kubernetes", distribution = "k3s" }
-facts     = { kubeconfig_path = "/etc/rancher/k3s/k3s.yaml" }
+
+[machine.k3s-golden.facts]
+kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
+"cloud.api_url" = "https://api.k3s-golden.izuma.io"
+"cloud.distribution" = "k3s"
 
 [machine.k3s-golden.required_facts]
 common = { kubeconfig_path = {} }
@@ -115,7 +127,11 @@ kind      = "vm"
 os        = "ubuntu"
 osversion = "22.04"
 labels    = { class = "kubernetes", distribution = "k8s" }
-facts     = { kubeconfig_path = "/etc/kubernetes/admin.conf" }
+
+[machine.staging.facts]
+kubeconfig_path = "/etc/kubernetes/admin.conf"
+"cloud.api_url" = "https://api.izuma.io"
+"cloud.distribution" = "k8s"
 
 [machine.staging.required_facts]
 common = { kubeconfig_path = {} }

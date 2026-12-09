@@ -176,6 +176,8 @@ def source(cloud, field):
     """The fact a credential field reads: the account's own, except a root field of an account that lacks
     either root fact, which reads the stage's cloud.root_* (one copy of the root login per stage)."""
     name = fact_name(field)
+    if field == 'API_URL' and os.environ.get('ACCOUNT') and name not in facts(cloud):
+        return 'cloud.api_url'
     if field in ROOT_PAIR and os.environ.get('ACCOUNT') and not all(fact_name(f) in facts(cloud) for f in ROOT_PAIR):
         return 'cloud.' + FIELDS[field]
     return name

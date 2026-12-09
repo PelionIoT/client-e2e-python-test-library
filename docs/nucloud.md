@@ -32,7 +32,10 @@ missing or unencrypted facts by name. Test suites select credential groups
 through `CREDENTIALS` and `ACCOUNT`. To require additional named groups,
 set `FACT_SETS=(group-name)` in the suite's `nucloud.env`. Store shared
 public values in `.iz` and supply operator secrets through `izmm fact set`.
-Suite setup owns device fixtures. A successful fact check verifies local
+Each shared machine declares its public `cloud.api_url`, `cloud.distribution`,
+and `kubeconfig_path` in `.iz`. A named account inherits the machine's API
+URL unless it has an explicit URL. Credentials still come from the selected
+account. Suite setup owns device fixtures. A successful fact check verifies local
 availability. The API access check verifies the configured account can sign in.
 
 In a repo that has its own Makefile, `make help` ends with that Makefile's
