@@ -1,164 +1,22 @@
-# Clouds for `make prereqs|setup|test|deploy MACHINE=<stage>`; stamped from
-# IzumaNetworks/nucloud templates/iz, identical in every repo. izmm reads
-# global.iz, then this file, then the untracked .izlocal beside it; a later layer
-# replaces an earlier one field by field. This file holds the shared clouds, their
-# placement and the production boundary; .izlocal holds private machines and
-# local overrides.
-#
-# A Kubernetes cloud carries labels class = "kubernetes" and its distribution,
-# and a kubeconfig_path fact. The class attaches the shared fetchKubeconfig
-# producer from global.iz, which caches the encrypted kubeconfig fact; an
-# operator-supplied `izmm fact set <stage> kubeconfig --secret` is enough
-# without it. The public API URL belongs to the machine. The runner stores
-# account credentials as encrypted facts. See docs/nucloud.md.
-
-# K3s development cloud.
-[machine.k3s-ed]
-provider  = "incus"
-remote    = "D71"
-kind      = "vm"
-os        = "ubuntu"
-osversion = "22.04"
-image     = "images:ubuntu/jammy/cloud"
-labels    = { class = "kubernetes", distribution = "k3s" }
+[extends.clouds]
+location = { git = "https://github.com/IzumaNetworks/nucloud.git", rev = "0602b64a0fc69603b258b82e972937a2d404b810", path = "templates/iz" }
 
 [machine.k3s-ed.facts]
-kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
-"cloud.api_url" = "https://api.k3s-ed.izuma.io"
-"cloud.distribution" = "k3s"
-
-[machine.k3s-ed.required_facts]
-common = { kubeconfig_path = {} }
-kubeconfig = { kubeconfig = { secret = true } }
-api_key = { "cloud.api_key" = { secret = true } }
-account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
-api_url = { "cloud.api_url" = {} }
-account-api_url = { "cloud.accounts.{account}.api_url" = {} }
-admin_user = { "cloud.admin_user" = { secret = true } }
-account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
-admin_password = { "cloud.admin_password" = { secret = true } }
-account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
-root_user = { "cloud.root_user" = { secret = true } }
-account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
-root_password = { "cloud.root_password" = { secret = true } }
-account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
-config_json = { "cloud.config_json" = { secret = true } }
-account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
-account_id = { "cloud.account_id" = { secret = true } }
-account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
-
-# K3s development cloud.
-[machine.k3s-trav-c]
-provider  = "incus"
-remote    = "D71"
-kind      = "container"
-os        = "ubuntu"
-osversion = "24.04"
-image     = "images:ubuntu/24.04"
-resources = { memory = "80GiB", disk = "300GiB" }
-labels    = { class = "kubernetes", distribution = "k3s" }
+kubeconfig_path = { required_for = "all, deploy" }
+"cloud.api_key" = { required_for = "api_key", secret = true }
+"cloud.accounts.{account}.api_key" = { required_for = "account-api_key", secret = true }
 
 [machine.k3s-trav-c.facts]
-kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
-"cloud.api_url" = "https://api.k3s-trav-c.izuma.io"
-"cloud.distribution" = "k3s"
-
-[machine.k3s-trav-c.required_facts]
-common = { kubeconfig_path = {} }
-kubeconfig = { kubeconfig = { secret = true } }
-api_key = { "cloud.api_key" = { secret = true } }
-account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
-api_url = { "cloud.api_url" = {} }
-account-api_url = { "cloud.accounts.{account}.api_url" = {} }
-admin_user = { "cloud.admin_user" = { secret = true } }
-account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
-admin_password = { "cloud.admin_password" = { secret = true } }
-account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
-root_user = { "cloud.root_user" = { secret = true } }
-account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
-root_password = { "cloud.root_password" = { secret = true } }
-account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
-config_json = { "cloud.config_json" = { secret = true } }
-account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
-account_id = { "cloud.account_id" = { secret = true } }
-account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
-
-# Production K3s cloud: tests only.
-[machine.k3s-golden]
-provider  = "incus"
-remote    = "D71"
-kind      = "vm"
-os        = "ubuntu"
-osversion = "22.04"
-image     = "images:ubuntu/jammy/cloud"
-labels    = { class = "kubernetes", distribution = "k3s" }
+kubeconfig_path = { required_for = "all, deploy" }
+"cloud.api_key" = { required_for = "api_key", secret = true }
+"cloud.accounts.{account}.api_key" = { required_for = "account-api_key", secret = true }
 
 [machine.k3s-golden.facts]
-kubeconfig_path = "/etc/rancher/k3s/k3s.yaml"
-"cloud.api_url" = "https://api.k3s-golden.izuma.io"
-"cloud.distribution" = "k3s"
-
-[machine.k3s-golden.required_facts]
-common = { kubeconfig_path = {} }
-kubeconfig = { kubeconfig = { secret = true } }
-api_key = { "cloud.api_key" = { secret = true } }
-account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
-api_url = { "cloud.api_url" = {} }
-account-api_url = { "cloud.accounts.{account}.api_url" = {} }
-admin_user = { "cloud.admin_user" = { secret = true } }
-account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
-admin_password = { "cloud.admin_password" = { secret = true } }
-account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
-root_user = { "cloud.root_user" = { secret = true } }
-account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
-root_password = { "cloud.root_password" = { secret = true } }
-account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
-config_json = { "cloud.config_json" = { secret = true } }
-account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
-account_id = { "cloud.account_id" = { secret = true } }
-account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
-
-# Production Kubernetes (k8s) cloud: tests only, reached at its API endpoint below.
-[machine.staging]
-name      = "izstaging-dm-kmaster2"
-provider  = "incus"
-remote    = "D71"
-kind      = "vm"
-os        = "ubuntu"
-osversion = "22.04"
-labels    = { class = "kubernetes", distribution = "k8s" }
+kubeconfig_path = { required_for = "all, deploy" }
+"cloud.api_key" = { required_for = "api_key", secret = true }
+"cloud.accounts.{account}.api_key" = { required_for = "account-api_key", secret = true }
 
 [machine.staging.facts]
-kubeconfig_path = "/etc/kubernetes/admin.conf"
-"cloud.api_url" = "https://api.izuma.io"
-"cloud.distribution" = "k8s"
-
-[machine.staging.required_facts]
-common = { kubeconfig_path = {} }
-kubeconfig = { kubeconfig = { secret = true } }
-api_key = { "cloud.api_key" = { secret = true } }
-account-api_key = { "cloud.accounts.{account}.api_key" = { secret = true } }
-api_url = { "cloud.api_url" = {} }
-account-api_url = { "cloud.accounts.{account}.api_url" = {} }
-admin_user = { "cloud.admin_user" = { secret = true } }
-account-admin_user = { "cloud.accounts.{account}.admin_user" = { secret = true } }
-admin_password = { "cloud.admin_password" = { secret = true } }
-account-admin_password = { "cloud.accounts.{account}.admin_password" = { secret = true } }
-root_user = { "cloud.root_user" = { secret = true } }
-account-root_user = { "cloud.accounts.{account}.root_user" = { secret = true } }
-root_password = { "cloud.root_password" = { secret = true } }
-account-root_password = { "cloud.accounts.{account}.root_password" = { secret = true } }
-config_json = { "cloud.config_json" = { secret = true } }
-account-config_json = { "cloud.accounts.{account}.config_json" = { secret = true } }
-account_id = { "cloud.account_id" = { secret = true } }
-account-account_id = { "cloud.accounts.{account}.account_id" = { secret = true } }
-
-[nucloud]
-# Production clouds: stage targets that change a stage (image-load, deploy,
-# deploy-only) refuse them and leave them out of the picklist; suites still run.
-production = ["k3s-golden", "staging"]
-# Stages that run only cloud:read-only cases. Tests may call any stage API;
-# no stage takes source or image changes from a test run.
-read_only = []
-# <stage>=<api url> for a cloud whose API is not https://api.<stage>.izuma.io.
-endpoints = ["staging=https://api.izuma.io"]
+kubeconfig_path = { required_for = "all, deploy" }
+"cloud.api_key" = { required_for = "api_key", secret = true }
+"cloud.accounts.{account}.api_key" = { required_for = "account-api_key", secret = true }

@@ -26,12 +26,19 @@ The helper needs bash 4.3 or newer first on `PATH` (on macOS,
 
 Run `make prereqs MACHINE=k3s-ed` to check one stage. The installed
 `izmm` must support `izmm fact check`. Nucloud setup installs the CLI.
-The checker reads the machine's `required_facts.common` group from its
-merged `.iz` definition. It verifies availability on this runner and reports
-missing or unencrypted facts by name. Test suites select credential groups
-through `CREDENTIALS` and `ACCOUNT`. To require additional named groups,
-set `FACT_SETS=(group-name)` in the suite's `nucloud.env`. Store shared
-public values in `.iz` and supply operator secrets through `izmm fact set`.
+The project's checked-in `.iz` pins the shared cloud definition in
+`[extends.clouds]`. Store shared public values in that base and declare
+suite-specific requirements under the relevant machine's `facts` table.
+Use `required_for = "all"` for every prerequisite check or list the
+workflows that need the fact. Facts without a selector are optional.
+Provide operator secrets through `izmm fact set`.
+
+The checker reads the effective definition with
+`izmm definition show --view document --format json`. Test suites select
+credential workflows through `CREDENTIALS` and `ACCOUNT`. Add explicit
+workflow names to `FACT_SETS` in `nucloud.env` when the suite needs them.
+Make passes each selector to `izmm fact check` with `--required-for`
+and reports missing or unencrypted facts by name.
 Each shared machine declares its public `cloud.api_url`, `cloud.distribution`,
 and `kubeconfig_path` in `.iz`. A named account inherits the machine's API
 URL unless it has an explicit URL. Credentials still come from the selected

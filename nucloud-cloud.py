@@ -51,8 +51,45 @@ class Problem(Exception):
     pass
 
 
-def layers(root='.'):
-    """[(filename, parsed TOML)] for the layers present, in merge order."""
+def definition_view(root, view, bare=False):
+    args = ['izmm', 'definition', 'show', '--view', view, '--format', 'json']
+    if bare:
+        args.append('--bare')
+    run = subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=120)
+    if run.returncode:
+        raise Problem('cannot resolve named .iz bases; check the izmm version, Git access and pinned revision')
+    try:
+        return json.loads(run.stdout)
+    except ValueError as exc:
+        raise Problem('izmm returned an invalid definition view') from exc
+
+
+def layers(root='.', policy=False):
+    """Read effective project machines or checked-in cloud policy."""
+    project = Path(root) / '.iz'
+    try:
+        project_data = tomllib.loads(project.read_text()) if project.exists() else {}
+    except tomllib.TOMLDecodeError as exc:
+        raise Problem('.iz: ' + str(exc)) from exc
+    if 'extends' in project_data:
+        document = definition_view(root, 'document', bare=policy)
+        if not isinstance(document, dict) or not isinstance(document.get('machine'), dict):
+            raise Problem('izmm document view must include a machine table')
+        if policy and 'clouds' in project_data['extends']:
+            settings = document.get('nucloud', {})
+            if not isinstance(settings, dict) or not all(key in settings for key in ('production', 'read_only', 'endpoints')):
+                raise Problem('cannot verify the Nucloud policy from the pinned definition')
+        if not policy:
+            # The effective document includes unrelated machines from the operator's global file.
+            provenance = definition_view(root, 'layers')
+            selected = set()
+            for row in provenance['machines']:
+                layer = row['source']['layer']
+                if layer in ('project', 'local') or layer.startswith('extends:'):
+                    selected.add(row['machine'])
+            document['machine'] = {k: v for k, v in document['machine'].items() if k in selected}
+        return [('.iz', document)]
     out = []
     for name in LAYERS:
         path = Path(root) / name
@@ -94,23 +131,28 @@ def machines(root='.'):
         for key, body in table.items():
             if not isinstance(body, dict):
                 continue
-            row = merged.setdefault(key, {'file': '', 'remote': '', 'note': '', 'fields': {}, 'labels': {}, 'facts': {}, 'required_facts': {}})
+            row = merged.setdefault(key, {'file': '', 'remote': '', 'note': '', 'fields': {}, 'labels': {}, 'facts': {}, 'fact_specs': {}})
             own = {k: v for k, v in body.items() if not isinstance(v, dict)}
             if own:
                 row['file'] = name
                 row['fields'].update(own)
                 if comment.get(key):
                     row['note'] = comment[key]
-            for sub in ('labels', 'facts', 'required_facts'):
-                if isinstance(body.get(sub), dict):
-                    row[sub].update(body[sub])
+            row['labels'].update(body.get('labels', {}))
+            for fact, spec in body.get('facts', {}).items():
+                if isinstance(spec, dict):
+                    row['fact_specs'].setdefault(fact, {}).update(spec)
+                    if 'value' in spec:
+                        row['facts'][fact] = spec['value']
+                else:
+                    row['facts'][fact] = spec
     return {k: v for k, v in merged.items() if v['fields']}
 
 
 def nucloud(root='.'):
     """The merged [nucloud] table: production list and endpoints, a later layer replacing a key."""
     out = {'production': [], 'endpoints': [], 'read_only': []}
-    for _, data in layers(root):
+    for _, data in layers(root, policy=True):
         table = data.get('nucloud', {})
         for key in out:
             if key in table:
@@ -252,14 +294,18 @@ def line(ok, name, text):
 
 def declared_check(cloud, declared, wanted, account, root):
     sets = os.environ.get('NUCLOUD_FACT_SETS', '').split()
+    groups = {workflow.strip() for spec in declared.values() if isinstance(spec, dict)
+              for workflow in spec.get('required_for', '').split(',') if workflow.strip()}
+    if os.environ.get('NUCLOUD_FACT_WORKFLOW') == 'deploy' and 'deploy' in groups:
+        sets.append('deploy')
     for field in wanted:
         name = 'kubeconfig' if field == 'KUBECONFIG' else source(cloud, field)
         group = ('account-' if name.startswith('cloud.accounts.') else '') + name.split('.')[-1]
-        if group in declared and group not in sets:
+        if group in groups and group not in sets:
             sets.append(group)
     args = ['izmm', 'fact', 'check', cloud, '--format', 'json']
     for group in sets:
-        args.extend(['--set', group])
+        args.extend(['--required-for', group])
     if account:
         args.extend(['--account', account])
     result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=120,
@@ -291,7 +337,7 @@ def check(names, root='.'):
             os.environ.pop('ACCOUNT', None)
         try:
             if cloud in definitions:
-                declared_check(cloud, definitions[cloud]['required_facts'], wanted, account, root)
+                declared_check(cloud, definitions[cloud]['fact_specs'], wanted, account, root)
             elif cloud not in endpoints(root) or os.environ.get('NUCLOUD_FACT_SETS', '').strip():
                 raise Problem('required facts need a machine definition for ' + cloud)
             rows = facts(cloud) if wanted else {}

@@ -159,9 +159,15 @@ need_stage() { # need_stage [change|api]: MACHINE= names the stage; otherwise a 
     # With "api" (prereqs, setup, test in a test repo) the API-only stages join the list; every other mode refuses them.
     local -a stages=() files=() remotes=() notes=()
     local s f r n i choice prod endpoints
-    prod=" $(production_stages | tr '\n' ' ') "
+    prod=$(production_stages) || die "cannot verify the project's production policy"
+    prod=" ${prod//$'\n'/ } "
     endpoints=" $(api_only_stages | cut -f1 | tr '\n' ' ') "
     if [[ -n $ENV ]]; then
+        if [[ ${1:-} == api || ${1:-} == change ]]; then
+            local registered
+            registered=$("${CLOUD[@]}" clouds) || die "cannot read the cloud registry"
+            grep -Fxq -- "$ENV" <<<"$registered" || die "select a registered cloud listed by make help"
+        fi
         [[ ${1:-} == api || $endpoints != *" $ENV "* ]] || die "$ENV is an API-only stage: nucloud reaches it through its API and has no VM to act on"
         [[ ${1:-} != change || $prod != *" $ENV "* ]] || die "$ENV is production; nucloud builds are never deployed there (.iz [nucloud] production)"
         return 0
@@ -849,10 +855,10 @@ check_prereqs() { # host tools, then the Docker runtime, then izmm and each clou
         fi
         if [[ $KIND != tests || $TEST_STAGE != no ]]; then
             if [[ -n $ENV ]]; then clouds=("$ENV"); else read -r -a clouds <<<"$stages"; fi
-            local credentials= report
-            [[ $KIND != tests ]] || credentials="${CREDENTIALS[*]-}"
+            local credentials= report workflow=deploy
+            if [[ $KIND == tests ]]; then credentials="${CREDENTIALS[*]-}"; workflow=test; fi
             if (( ${#clouds[@]} )); then
-                if ! report=$(NUCLOUD_CREDENTIALS="$credentials" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_FACT_SETS="${FACT_SETS[*]-}" \
+                if ! report=$(NUCLOUD_FACT_WORKFLOW="$workflow" NUCLOUD_CREDENTIALS="$credentials" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_FACT_SETS="${FACT_SETS[*]-}" \
                     NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
                     "${CLOUD[@]}" check "${clouds[@]}" 2>&1); then
                     PREREQ_FAIL+=("stage facts or access")
