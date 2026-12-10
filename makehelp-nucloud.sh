@@ -19,11 +19,11 @@
 #   TEST_CMD=(...)                # tests: runs the suite in the image
 #   HOST_TEST_CMD=(...)           # tests: runs the suite from this host instead
 #   TEST_STAGE=no                 # tests: TEST_CMD needs no stage (a library's own tests)
-#   CREDENTIALS=(API_KEY)         # tests: the encrypted izmachine facts make prereqs requires on each cloud, default
+#   CREDENTIALS=(API_KEY)         # tests: the encrypted izmm facts make prereqs requires on each cloud, default
 #                                 # API_KEY; any of API_KEY USER PASSWORD ROOT_USER ROOT_PASSWORD CONFIG_JSON ACCOUNT_ID
 #                                 # KUBECONFIG. The suite receives every one of them the cloud holds.
 #   HOST_TOOLS=("kubectl|hsm setup" "py:yaml|kubeconfig parsing")  # tools and python modules this repo needs on the host
-#   PREREQS_CMD=(...)             # a read-only repository check run last by make prereqs
+#   PREREQS_CMD=(...)             # a read-only check in the repository requirements section
 #   HTTP_LOG=no                   # tests: no per-request log (.nucloud-logs/<stage>/http.log)
 #   TIMINGS=no                    # tests: no per-case pytest durations (--durations=0 via PYTEST_ADDOPTS)
 #   SUITE_START_TIMEOUT=120       # tests: seconds for the suite container to leave Created before the run aborts
@@ -34,9 +34,10 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 ENV="${MACHINE:-${ENV:-}}"
-# nucloud.conf is the one settings file for a workspace: BUILD_ROOT (the source
-# checkouts) and DOCKER_CONTEXT (the build context). It is found in the nearest
-# directory above this checkout (setup.sh writes <dir>/NUCLOUD/nucloud.conf), else at
+# nucloud.conf is the one settings file for a workspace: INFRA_ROOT (Nucloud and the
+# shared checkouts), BUILD_ROOT (the source checkouts), TESTING_ROOT and DOCKER_CONTEXT
+# (the build context). It is found in the nearest directory above this checkout
+# (setup.sh writes it at the workspace root), else at
 # ${XDG_CONFIG_HOME:-~/.config}/nucloud/nucloud.conf. The environment overrides each key.
 # The build context is DOCKER_CONTEXT from the environment, else from nucloud.conf, else
 # Docker's current context.
@@ -62,8 +63,9 @@ case "${COLOR:-auto}" in
 esac
 if [[ -n $TTY ]]; then
     C_OK=$'\033[32m' C_FAIL=$'\033[1;31m' C_WARN=$'\033[33m' C_NAME=$'\033[36m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_OFF=$'\033[0m'
+    C_ASSUME=$'\033[38;5;208m'
 else
-    C_OK= C_FAIL= C_WARN= C_NAME= C_BOLD= C_DIM= C_OFF=
+    C_OK= C_FAIL= C_WARN= C_NAME= C_BOLD= C_DIM= C_OFF= C_ASSUME=
 fi
 
 # Clouds come from .iz then .izlocal parsed as structured TOML by nucloud-cloud.py,
@@ -106,6 +108,7 @@ show_help() { # make help: the nucloud targets, the variables they read, and a w
     printf '  %s%-14s%s %s\n' "$C_NAME" "ARGS=" "$C_OFF" "arguments for run"
     if [[ $kind == tests ]]; then
         printf '  %s%-14s%s %s\n' "$C_NAME" "REPORT=" "$C_OFF" "after make test, send the run to trackHammer (http(s)://<host>) or write it (a directory or .json path)"
+        printf '  %-14s %s\n' "" "${REPORT:+now $REPORT; }unset: [nucloud] report in .izlocal; REPORT= turns it off"
         printf '  %s%-14s%s %s\n' "$C_NAME" "REPORT_TOKEN=" "$C_OFF" "bearer token for REPORT=; never printed"
     fi
     printf '  %s%-14s%s %s\n' "$C_NAME" "COLOR=" "$C_OFF" "always or never; default: color on a terminal unless NO_COLOR is set"
@@ -126,6 +129,15 @@ show_help() { # make help: the nucloud targets, the variables they read, and a w
         line = line "  " n; len = length(line) } END { if (line) print line }'
 }
 [[ ${1:-} != help ]] || { show_help; exit 0; }
+if [[ ${1:-} == install ]]; then  # ./setup.sh, then the repository's own install rule when its Makefile has one
+    bash ./setup.sh || exit $?
+    if grep -q '^# nucloud entrypoint' Makefile 2>/dev/null \
+        && sed '/^# nucloud entrypoint/,/^else$/d' Makefile | grep -qE '^install[[:space:]]*:([^=]|$)'; then
+        say "the repository's own install rule (NATIVE=1 make install)"
+        exec make --no-print-directory NATIVE=1 install
+    fi
+    exit 0
+fi
 
 if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 403 )); then
     echo "error: this helper needs bash 4.3 or newer; $BASH runs $BASH_VERSION (macOS: brew install bash)" >&2; exit 1
@@ -133,10 +145,64 @@ fi
 [[ -f nucloud.env ]] || { echo "error: nucloud.env missing" >&2; exit 1; }
 REGISTRY=ghcr.io/izumanetworks
 SECRETS=() SSH=0 PLATFORM=linux/amd64 SMOKE_CMD=() KIND=image SETUP_CMD=() TEST_CMD=() TEST_STAGE=yes
-CREDENTIALS=(API_KEY) EXTRA_ACCOUNTS=() HOST_TOOLS=() PREREQS_CMD=() HOST_SETUP_CMD=() HOST_TEST_CMD=() TEST_FRAMEWORK=none ACCOUNTS=()
+FACT_SETS=() CREDENTIALS=(API_KEY) EXTRA_ACCOUNTS=() HOST_TOOLS=() PREREQS_CMD=() HOST_SETUP_CMD=() HOST_TEST_CMD=() TEST_FRAMEWORK=none ACCOUNTS=()
 # shellcheck disable=SC1091
 source nucloud.env
 ONLY="${ONLY:-}"
+say() { printf '==> %s\n' "$*"; }
+prereq_heading() { printf '%s==> %s%s\n' "$C_WARN" "$1" "$C_OFF"; }
+PREREQ_FAIL=()
+chk_ok()   { printf '  %sok%s    %s%-11s%s %s\n' "$C_OK" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$2"; }
+chk_fail() { printf '  %sFAIL%s  %s%-11s%s %s%s%s\n' "$C_FAIL" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$C_FAIL" "$2" "$C_OFF"; PREREQ_FAIL+=("$1"); }
+chk_note() { printf '  %snote%s  %s%-11s%s %s\n' "$C_WARN" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$2"; }
+chk_tool() { # chk_tool <name> <what needs it> <version command...>: on PATH, with the version it prints
+    local path ver
+    path=$(command -v "$1") || { chk_fail "$1" "not installed; needed by $2"; return 0; }
+    ver=$("${@:3}" 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1) || ver=
+    chk_ok "$1" "$path${ver:+ $ver}"
+}
+
+if [[ $KIND == chart && ${1:-} == prereqs ]]; then
+    say "prereqs for $REPO"
+    prereq_heading "Build environment"
+    chk_ok bash "$BASH $BASH_VERSION"
+    chk_tool python3 "chart configuration" python3 --version
+    chk_tool helm "chart packaging and deployment" helm version --short
+    chk_tool kubectl "cluster identity" kubectl version --client
+    chk_tool izmm "cloud selection and credentials" izmm --version
+    prereq_heading "Repository requirements"
+    if command -v helm >/dev/null; then
+        if helm upgrade --help | grep -F -- '--reset-then-reuse-values' >/dev/null; then
+            chk_ok upgrade "Helm supports --reset-then-reuse-values"
+        else
+            chk_fail upgrade "Helm must support --reset-then-reuse-values"
+        fi
+    fi
+    prereq_heading "Machine and stage access"
+    if (( ${#PREREQS_CMD[@]} )); then
+        if stages=$("${PREREQS_CMD[@]}") && [[ -n $stages ]]; then
+            chk_ok stages "$stages"
+            matched=
+            while IFS=$'\t' read -r stage _; do
+                [[ -z $ENV || $stage == "$ENV" ]] || continue
+                matched=1
+                if izmm fact check "$stage" </dev/null; then chk_ok facts "$stage"
+                else chk_fail facts "$stage required facts failed; use izmm with fact check support"; fi
+            done <<<"$stages"
+            [[ -n $matched ]] || chk_fail stages "unknown chart stage $ENV"
+        else
+            chk_fail stages "cannot list configured chart stages"
+        fi
+    fi
+    if (( ${#PREREQ_FAIL[@]} )); then
+        printf '==> %d check(s) failed: %s\n' "${#PREREQ_FAIL[@]}" "${PREREQ_FAIL[*]}" >&2
+        exit 1
+    fi
+    say "all checks passed"
+    exit 0
+fi
+
+
 GIT_HEAD="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 # CI tags <upstream>-nucloud.<run number>. A local build tags
 # <upstream>-nucloud.dev.<commit>, plus a hash of any uncommitted changes, so
@@ -153,17 +219,32 @@ else
 fi
 
 die() { echo "error: $*" >&2; exit 1; }
-say() { printf '==> %s\n' "$*"; }
+NUCLOUD_TARGET=${1:-}
+show_command() { # once per make: the command this run amounts to, picked and defaulted values included (orange)
+    [[ -z ${NUCLOUD_SHOWN:-} ]] || return 0
+    export NUCLOUD_SHOWN=1
+    local line="make $NUCLOUD_TARGET MACHINE=$ENV" v
+    for v in ONLY TAGS EXCLUDE_TAGS ACCOUNT IMAGE_SUFFIX; do [[ -z ${!v:-} ]] || line+=" $v=${!v}"; done
+    [[ $NUCLOUD_TARGET != test || -z ${REPORT:-} ]] || line+=" REPORT=${REPORT/:\/\/*@/://}"
+    printf '%s==> %s%s\n' "$C_ASSUME" "$line" "$C_OFF" >&2
+}
 need_stage() { # need_stage [change|api]: MACHINE= names the stage; otherwise a picklist on a terminal, a refusal elsewhere.
     # With "change" (image-load, deploy, deploy-only) a production stage is refused and left out of the picklist.
     # With "api" (prereqs, setup, test in a test repo) the API-only stages join the list; every other mode refuses them.
     local -a stages=() files=() remotes=() notes=()
     local s f r n i choice prod endpoints
-    prod=" $(production_stages | tr '\n' ' ') "
+    prod=$(production_stages) || die "cannot verify the project's production policy"
+    prod=" ${prod//$'\n'/ } "
     endpoints=" $(api_only_stages | cut -f1 | tr '\n' ' ') "
     if [[ -n $ENV ]]; then
+        if [[ ${1:-} == api || ${1:-} == change ]]; then
+            local registered
+            registered=$("${CLOUD[@]}" clouds) || die "cannot read the cloud registry"
+            grep -Fxq -- "$ENV" <<<"$registered" || die "select a registered cloud listed by make help"
+        fi
         [[ ${1:-} == api || $endpoints != *" $ENV "* ]] || die "$ENV is an API-only stage: nucloud reaches it through its API and has no VM to act on"
         [[ ${1:-} != change || $prod != *" $ENV "* ]] || die "$ENV is production; nucloud builds are never deployed there (.iz [nucloud] production)"
+        show_command
         return 0
     fi
     while IFS=$'\t' read -r s f r n; do
@@ -191,6 +272,7 @@ need_stage() { # need_stage [change|api]: MACHINE= names the stage; otherwise a 
         printf '%sno such stage: %s%s\n' "$C_FAIL" "$choice" "$C_OFF" >&2
     done
     printf '%s==> stage %s%s\n' "$C_BOLD" "$ENV" "$C_OFF" >&2
+    show_command
 }
 
 if [[ -n "${IMAGE_SUFFIX:-}" ]]; then
@@ -263,11 +345,11 @@ i_smoke() {
     fi
 }
 
-stage_vm() { # the stage's incus remote and VM, "remote:guest": ./.iz and .izlocal through izmachine
+stage_vm() { # the stage's incus remote and VM, "remote:guest": ./.iz and .izlocal through izmm
     local hit
-    command -v izmachine >/dev/null || die "izmachine is not on PATH; stage $ENV is resolved from .iz through it"
+    command -v izmm >/dev/null || die "izmm is not on PATH; stage $ENV is resolved from .iz through it"
     [[ -f .iz ]] || die "no .iz in $PWD; stages are defined in .iz (make rollout in nucloud installs it)"
-    hit=$(izmachine info "$ENV" --format json -f .iz 2>/dev/null | python3 -c '
+    hit=$(izmm info "$ENV" --format json -f .iz 2>/dev/null | python3 -c '
 import json, sys
 want, raw = sys.argv[1], sys.stdin.read()
 for g in (json.loads(raw).get("guests", []) if raw.strip() else []):
@@ -281,12 +363,10 @@ WORK=
 work_dir() { [[ -n $WORK ]] || { WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; }; }
 
 STAGE_KC=
-stage_kubeconfig() { # the stage's kubeconfig fact into $STAGE_KC (mode 600, removed on exit), API at its LAN address
-    local hit
+stage_kubeconfig() { # write the selected stage credential to a private temporary file
     [[ -z $STAGE_KC ]] || return 0
-    hit=$(stage_vm)
     work_dir
-    "${CLOUD[@]}" kubeconfig "$ENV" "$WORK/$ENV.kubeconfig" || die "cannot fetch $ENV's kubeconfig (machine ${hit#*:} on ${hit%%:*})"
+    "${CLOUD[@]}" kubeconfig "$ENV" "$WORK/$ENV.kubeconfig" || die "cannot fetch $ENV's kubeconfig"
     STAGE_KC=$WORK/$ENV.kubeconfig
 }
 
@@ -335,8 +415,10 @@ PYCHART
     case $rc in 0) ;; 3) return 3 ;; *) die "cannot recover the chart of release $2" ;; esac
 }
 platform_chart() { # platform_chart <release> <chart name>: the chart directory in an izuma-dm-platform checkout
-    # NUCLOUD_PLATFORM, else NUCLOUD/INFRA/izuma-dm-platform beside this NUCLOUD/REPOS checkout (setup.sh)
-    local root=${NUCLOUD_PLATFORM:-../../INFRA/izuma-dm-platform} dir
+    # NUCLOUD_PLATFORM, else izuma-dm-platform under nucloud.conf's INFRA_ROOT (setup.sh records it)
+    local root=${NUCLOUD_PLATFORM:-} dir
+    [[ -n $root || -z $CONF ]] || { root=$(sed -n 's/^INFRA_ROOT=//p' "$CONF" | tail -1); root=${root:+$root/izuma-dm-platform}; }
+    root=${root:-../../INFRA/izuma-dm-platform}
     dir=$(find "$root/charts" -name Chart.yaml -exec grep -l "^name: $2$" {} + 2>/dev/null | head -1 | xargs dirname 2>/dev/null) || dir=
     [[ -d "$dir" ]] || die "release $1 renders vendored subcharts that its cluster record does not keep; no chart $2 under $root/charts (set NUCLOUD_PLATFORM to an izuma-dm-platform checkout)"
     echo "$dir"
@@ -378,9 +460,21 @@ load_images() {
             die "missing existing image $ref; build first or set IMAGE_SUFFIX= to a completed build"
         [[ "$actual" == "$PLATFORM" ]] || die "$ref has platform $actual; expected $PLATFORM"
     done
+    local via try
+    via=$("${CLOUD[@]}" transport "$ENV") || die "cannot resolve how images reach $ENV"
+    if [[ $via == room ]]; then  # the stage's receiver, through this host's node in its Exonet room
+        say "send ${#LOAD_REFS[@]} image(s) to $ENV through its room"
+        # A room membership change can cut a transfer off; the next attempt waits for the room to settle.
+        for try in 1 2 3; do
+            if save_images | "${CLOUD[@]}" upload "$ENV"; then return 0; fi
+            [[ $try != 3 ]] || die "image upload to $ENV failed three times"
+            say "upload to $ENV failed; retrying in $((try * 20))s"
+            sleep $((try * 20))
+        done
+    fi
+    command -v incus >/dev/null || die "this image import uses Incus; install its client for this transport"
     vm=$(stage_vm)
     say "import ${#LOAD_REFS[@]} image(s) into $vm"
-    local try
     for try in 1 2; do
         if save_images | incus exec "$vm" -- k3s ctr images import -; then break; fi
         [[ $try == 1 ]] || die "image import into $vm failed twice"
@@ -400,9 +494,30 @@ i_deploy() {
         DEPLOY_SETS+=("$rel|$key=${ref##*:}")
     done
 }
+KUBE_SCOPE=()
+kube_scope() { # KUBE_SCOPE: every namespace when the credential may list Helm records there, else its context namespace
+    local ns
+    [[ ${#KUBE_SCOPE[@]} -eq 0 ]] || return 0
+    if [[ $(kubectl --kubeconfig "$1" auth can-i list secrets --all-namespaces 2>/dev/null) == yes ]]; then
+        KUBE_SCOPE=(--all-namespaces)
+    else
+        ns=$(kubectl --kubeconfig "$1" config view --minify -o 'jsonpath={..namespace}' 2>/dev/null)
+        KUBE_SCOPE=(-n "${ns:-default}")
+    fi
+}
+release_ns() { # release_ns <kubeconfig> <release>: the release's namespace, read from its Helm records alone
+    kube_scope "$1"
+    kubectl --kubeconfig "$1" get secret "${KUBE_SCOPE[@]}" -l "owner=helm,name=$2" -o json | python3 -c '
+import json,sys
+found={i["metadata"].get("namespace","default") for i in json.load(sys.stdin)["items"]}
+if len(found)>1:
+    sys.exit("release must have one installed namespace: "+sys.argv[1])
+print(*found)' "$2"
+}
 deploy_wait() {
     local kc=$1 rel=$2 ns=${3:-default} workload_ns kind name recreate resources
-    resources=$(kubectl --kubeconfig "$kc" get deploy,sts,ds --all-namespaces -o json | python3 -c '
+    kube_scope "$kc"
+    resources=$(kubectl --kubeconfig "$kc" get deploy,sts,ds "${KUBE_SCOPE[@]}" -o json | python3 -c '
 import json,sys
 rel,release_ns=sys.argv[1:3]
 for obj in json.load(sys.stdin)["items"]:
@@ -435,16 +550,11 @@ deploy_apply() {
     [[ ${#DEPLOY_SETS[@]} -gt 0 ]] || return 0
     stage_kubeconfig; kc=$STAGE_KC
     prev="$WORK/values.yaml"
-    releases=$(KUBECONFIG="$kc" helm list --all-namespaces -o json)
     for rel in $(printf '%s\n' "${DEPLOY_SETS[@]}" | cut -d'|' -f1 | sort -u); do
         args=()
         for e in "${DEPLOY_SETS[@]}"; do [[ "${e%%|*}" == "$rel" ]] && args+=(--set "${e#*|}"); done
-        ns=$(printf '%s' "$releases" | python3 -c '
-import json,sys
-matches=[r["namespace"] for r in json.load(sys.stdin) if r["name"]==sys.argv[1]]
-if len(matches)!=1:
-    sys.exit("release must have one installed namespace: "+sys.argv[1])
-print(matches[0])' "$rel")
+        ns=$(release_ns "$kc" "$rel") || die "cannot read release $rel on $ENV"
+        [[ -n $ns ]] || die "release must have one installed namespace: $rel"
         chart="$WORK/chart-$rel"
         if ! release_chart "$kc" "$rel" "$ns" "$chart"; then
             chart=$(KUBECONFIG="$kc" helm get metadata "$rel" -n "$ns" -o json | python3 -c 'import json,sys;print(json.load(sys.stdin)["chart"])')
@@ -494,10 +604,10 @@ show_running() { # a table per release this repo deploys: each workload, its rea
     REL_LIST=()
     each i_rel
     [[ ${#REL_LIST[@]} -gt 0 ]] || { say "no k3s release in this repo"; return 0; }
-    stage_kubeconfig; kc=$STAGE_KC
+    stage_kubeconfig; kc=$STAGE_KC; kube_scope "$kc"
     branch=$(git branch --show-current 2>/dev/null || echo "")
     for rel in $(printf '%s\n' "${REL_LIST[@]}" | sort -u); do
-        python3 -I - "$kc" "$rel" "$ENV" "$REPO" "$REGISTRY" "$branch" "$GIT_HEAD" "${TTY:-}" <<'PYTABLE'
+        NUCLOUD_RELEASE_NS="$(release_ns "$kc" "$rel")" NUCLOUD_KUBE_SCOPE="${KUBE_SCOPE[*]}" python3 -I - "$kc" "$rel" "$ENV" "$REPO" "$REGISTRY" "$branch" "$GIT_HEAD" "${TTY:-}" <<'PYTABLE'
 import json, os, re, subprocess, sys
 kc, rel, stage, repo, registry, branch, head, tty = sys.argv[1:9]
 C = dict(ok="\033[32m", bad="\033[1;31m", name="\033[36m", bold="\033[1m", dim="\033[2m", off="\033[0m") if tty else dict.fromkeys(("ok", "bad", "name", "bold", "dim", "off"), "")
@@ -506,10 +616,11 @@ def run(*a): return json.loads(subprocess.check_output(a, text=True, env=dict(os
 def git(*a):
     try: return subprocess.check_output(("git",) + a, text=True, stderr=subprocess.DEVNULL).strip()
     except subprocess.CalledProcessError: return None
-hit = [r for r in run("helm", "list", "--all-namespaces", "-o", "json") if r["name"] == rel]
-if not hit:
+ns = os.environ.get("NUCLOUD_RELEASE_NS", "")
+if not ns:
     print("%s==> %s%s not installed on %s" % (C["bold"], rel, C["off"], stage)); sys.exit(0)
-r = hit[0]
+st = run("helm", "status", rel, "-n", ns, "-o", "json")
+r = {"namespace": ns, "revision": st.get("version", "?"), "status": st.get("info", {}).get("status", "unknown")}
 status = r.get("status", "unknown")
 ok = status == "deployed"
 print("%s==> %s on %s%s  namespace %s  rev %s  %s%s%s" % (C["bold"], rel, stage, C["off"], r["namespace"], r.get("revision", "?"), C["ok"] if ok else C["bad"], status, C["off"]))
@@ -517,7 +628,7 @@ if branch:
     print("    branch %s at %s  images in %s" % (link(branch, "https://github.com/%s/tree/%s" % (repo, branch)), link(head[:7], "https://github.com/%s/commit/%s" % (repo, head)), registry))
 org = registry.split("/", 1)[1] if "/" in registry else registry
 rows = []  # (plain cells, styled cells)
-for o in run("kubectl", "--kubeconfig", kc, "get", "deploy,sts,ds", "-A", "-o", "json")["items"]:
+for o in run("kubectl", "--kubeconfig", kc, "get", "deploy,sts,ds", *os.environ["NUCLOUD_KUBE_SCOPE"].split(), "-o", "json")["items"]:
     a = o["metadata"].get("annotations", {})
     if a.get("meta.helm.sh/release-name") != rel or a.get("meta.helm.sh/release-namespace") != r["namespace"]:
         continue
@@ -560,12 +671,17 @@ i_push() {
     docker push "$7"
 }
 
-PREREQ_FAIL=()
-# A test repo's credentials are encrypted izmachine facts on each cloud, read
+# A test repo's credentials are encrypted izmm facts on each cloud, read
 # through nucloud-cloud.py: CREDENTIALS= in nucloud.env names the fields the suite
 # reads (API_KEY USER PASSWORD ROOT_USER ROOT_PASSWORD CONFIG_JSON ACCOUNT_ID
 # KUBECONFIG), as cloud.<field> facts; ACCOUNT=<name> selects cloud.accounts.<name>.*.
-stage_api() { "${CLOUD[@]}" api "$1"; } # API_URL fact, else [nucloud] endpoints, else https://api.<stage>.izuma.io
+stage_api() {
+    if [[ ${TARGET_BINDING:-} == required ]]; then
+        python3 ./nucloud-target.py api "$1"
+    else
+        "${CLOUD[@]}" api "$1"
+    fi
+} # API_URL fact, else [nucloud] endpoints, else https://api.<stage>.izuma.io
 stage_value() { "${CLOUD[@]}" value "$1" "$2"; }
 wants() { local c; for c in ${CREDENTIALS[@]+"${CREDENTIALS[@]}"}; do [[ $c == "$1" ]] && return 0; done; return 1; }
 stage_account() { # ACCOUNT from ACCOUNTS=(<stage>=<account>) for this stage, unless ACCOUNT= was given
@@ -599,6 +715,9 @@ suite_env() { # export NUCLOUD_STAGE, NUCLOUD_API_URL and NUCLOUD_<field> for ev
         export NUCLOUD_LOGS_FRESH=$PWD/.nucloud-logs/$ENV
     fi
     stage_account
+    if [[ ${TARGET_BINDING:-} == required && -n ${NUCLOUD_API_URL:-} ]]; then
+        MACHINE=$ENV NUCLOUD_STAGE=${NUCLOUD_STAGE:-$ENV} python3 ./nucloud-target.py verify-host || exit 2
+    fi
     NUCLOUD_STAGE=$ENV NUCLOUD_API_URL=$(stage_api "$ENV") || die "cannot resolve $ENV's API URL"
     export NUCLOUD_STAGE NUCLOUD_API_URL
     if "${CLOUD[@]}" read-only | grep -qxF "$ENV"; then NUCLOUD_READ_ONLY=1; else NUCLOUD_READ_ONLY=; fi
@@ -607,13 +726,18 @@ suite_env() { # export NUCLOUD_STAGE, NUCLOUD_API_URL and NUCLOUD_<field> for ev
     # Per-case durations without touching selection or verdicts: pytest prints each case's setup/call/teardown
     # time (`--durations=0`); TIMINGS=no in nucloud.env turns it off for a suite that cannot take it.
     if [[ ${TIMINGS:-yes} != no ]]; then PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--durations=0"; export PYTEST_ADDOPTS; fi
+    if [[ ${CERTIFICATE_TARGETS:-} == required ]]; then
+        [[ ${#CREDENTIALS[@]} == 0 ]] || die "the public certificate monitor requires an empty credential list"
+        unset NUCLOUD_API_KEY NUCLOUD_USER NUCLOUD_PASSWORD NUCLOUD_ROOT_USER NUCLOUD_ROOT_PASSWORD NUCLOUD_CONFIG_JSON NUCLOUD_ACCOUNT_ID
+        return 0
+    fi
     for f in API_KEY USER PASSWORD ROOT_USER ROOT_PASSWORD CONFIG_JSON ACCOUNT_ID; do
         v=$(stage_value "$ENV" "$f") || die "cannot read $ENV's ${f,,} fact${ACCOUNT:+ (ACCOUNT=$ACCOUNT)}"
         export "NUCLOUD_$f=$v"
     done
     extra_accounts
     if wants API_KEY && [[ -z $NUCLOUD_API_KEY ]]; then
-        die "$ENV has no encrypted cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key fact: izmachine fact set $ENV cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key - --secret"
+        die "$ENV has no encrypted cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key fact: izmm fact set $ENV cloud.${ACCOUNT:+accounts.$ACCOUNT.}api_key - --secret"
     fi
 }
 tag_env() { # NUCLOUD_TAGS, NUCLOUD_EXCLUDE_TAGS and NUCLOUD_TAG_ARGS: this run's selection in the suite's framework syntax
@@ -671,6 +795,8 @@ start_suite() {
 }
 suite() { # suite <verb> <command...>: run a command of the suite image against the stage's API
     local verb=$1 ref; shift
+    local -a target_env=()
+    if [[ ${TARGET_BINDING:-} == required ]]; then target_env=(-e ACCOUNT); fi
     suite_env
     IFS='|' read -r n t _ <<<"${IMAGES[0]}"; ref=$REGISTRY/$n:$t-$SUFFIX
     # A remote BuildKit session can time out; one retry, then refuse rather than run a missing image.
@@ -696,7 +822,7 @@ suite() { # suite <verb> <command...>: run a command of the suite image against 
         pp=$(docker image inspect "$ref" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^PYTHONPATH=//p' | head -1)
         http=(-e "PYTHONPATH=/nucloud-hooks${pp:+:$pp}" -e NUCLOUD_HTTP_LOG=/nucloud-logs/http.log)
     fi
-    docker create --init --name "$SUITE_CONTAINER" --label nucloud.run="${NUCLOUD_RUN_ID:-}" --platform "$PLATFORM" -e NUCLOUD_STAGE -e NUCLOUD_API_URL -e NUCLOUD_API_KEY \
+    docker create --init --name "$SUITE_CONTAINER" --label nucloud.run="${NUCLOUD_RUN_ID:-}" --platform "$PLATFORM" ${target_env[@]+"${target_env[@]}"} -e NUCLOUD_STAGE -e NUCLOUD_API_URL -e NUCLOUD_API_KEY \
         -e NUCLOUD_USER -e NUCLOUD_PASSWORD -e NUCLOUD_ROOT_USER -e NUCLOUD_ROOT_PASSWORD -e NUCLOUD_CONFIG_JSON -e NUCLOUD_ACCOUNT_ID \
         -e NUCLOUD_READ_ONLY -e NUCLOUD_TAGS -e NUCLOUD_EXCLUDE_TAGS -e NUCLOUD_TAG_ARGS -e SUITES -e PYTEST_ADDOPTS ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
         ${http[@]+"${http[@]}"} -v /nucloud-logs -e NUCLOUD_LOGS=/nucloud-logs "$ref" "$@" >/dev/null || die "cannot create the suite container from $ref"
@@ -708,6 +834,16 @@ suite() { # suite <verb> <command...>: run a command of the suite image against 
     # parsed from. It is written beside the copied service logs only after they land, so no suite file replaces it.
     local client= code= rc=0 out=$logs/.$verb.out keep=$logs/$([[ $verb == test ]] && echo suite || echo "$verb").log
     trap 'trap "" HUP INT TERM; [[ -z $client ]] || kill "$client" 2>/dev/null || true; stop_suite; suite_logs "$logs"; mv -f "$out" "$keep" 2>/dev/null || true; rm -f "$code"; exit 143' HUP INT TERM
+    if [[ ${TARGET_BINDING:-} == required ]]; then
+        if ! python3 ./nucloud-target.py install "$ENV" "$SUITE_CONTAINER"; then
+            docker rm -fv "$SUITE_CONTAINER" >/dev/null
+            return 125
+        fi
+        if [[ ${CERTIFICATE_TARGETS:-} == required ]] && ! python3 ./nucloud-certificate-targets.py install "$ENV" "$SUITE_CONTAINER"; then
+            docker rm -fv "$SUITE_CONTAINER" >/dev/null
+            return 125
+        fi
+    fi
     if [[ ${#http[@]} -gt 0 ]]; then
         local hooks; hooks=$(mktemp -d); cp nucloud-http.py "$hooks/sitecustomize.py"
         docker cp "$hooks/." "$SUITE_CONTAINER":/nucloud-hooks >/dev/null || die "cannot copy the request logger into $SUITE_CONTAINER"
@@ -775,18 +911,10 @@ run_setup() { # the suite's own preparation, host step then container step; a fa
     [[ $rc -eq 0 ]] || { printf '%ssetup: %s failed on %s (exit %d); the suite did not run%s\n' "$C_FAIL" "$REPO" "$ENV" "$rc" "$C_OFF" >&2; exit 3; }
 }
 
-chk_ok()   { printf '  %sok%s    %s%-11s%s %s\n' "$C_OK" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$2"; }
-chk_fail() { printf '  %sFAIL%s  %s%-11s%s %s%s%s\n' "$C_FAIL" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$C_FAIL" "$2" "$C_OFF"; PREREQ_FAIL+=("$1"); }
-chk_note() { printf '  %snote%s  %s%-11s%s %s\n' "$C_WARN" "$C_OFF" "$C_NAME" "$1" "$C_OFF" "$2"; }
-chk_tool() { # chk_tool <name> <what needs it> <version command...>: on PATH, with the version it prints
-    local path ver
-    path=$(command -v "$1") || { chk_fail "$1" "not installed; needed by $2"; return 0; }
-    ver=$("${@:3}" 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1) || ver=
-    chk_ok "$1" "$path${ver:+ $ver}"
-}
-check_prereqs() { # host tools, then the Docker runtime, then izmachine and each cloud's credentials; exit 1 on a failure
-    local s v ctx endpoint engine stages prod src remotes r st t name why ref usable=() unusable=() clouds=() started=$SECONDS
+check_prereqs() { # host tools, then the Docker runtime, then izmm and each cloud's credentials; exit 1 on a failure
+    local s v ctx endpoint engine stages= prod src t name why ref clouds=() started=$SECONDS
     say "prereqs for $REPO: ${#IMAGES[@]} image(s), $PLATFORM${ENV:+, $ENV}"
+    prereq_heading "Build environment"
     chk_ok bash "$BASH $BASH_VERSION"
     chk_tool git "image tags" git --version
     chk_tool python3 "every target" python3 --version
@@ -801,12 +929,27 @@ check_prereqs() { # host tools, then the Docker runtime, then izmachine and each
     else
         chk_fail buildx "docker buildx missing; needed by build"
     fi
-    [[ $KIND == tests ]] || chk_tool syft "sbom" syft --version
     if [[ $KIND != tests ]]; then
-        chk_tool incus "image-load, deploy" incus --version
         chk_tool kubectl "running, deploy" kubectl version --client
         chk_tool helm "running, deploy" helm version --short
     fi
+    if ctx=$(docker context show 2>/dev/null); then
+        endpoint=$(docker context inspect "$ctx" --format '{{.Endpoints.docker.Host}}' 2>/dev/null || echo '?')
+        src=${CONTEXT_FROM:-the current docker context}
+        if ! engine=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null); then
+            chk_fail context "$ctx ($endpoint, from $src): engine not reachable; choose a build context with setup.sh, or DOCKER_CONTEXT=<name>"
+        elif [[ $engine != linux/* ]]; then
+            chk_fail context "$ctx ($endpoint, from $src): engine $engine; builds need a Linux engine"
+        else
+            chk_ok context "$ctx ($endpoint, from $src) engine $engine, builds $PLATFORM$([[ $engine == "$PLATFORM" ]] || echo ", emulated (slower)")"
+        fi
+    else
+        chk_fail context "no docker context; needed by build"
+    fi
+    chk_tool izmm "clouds, kubeconfig, credentials" izmm --version
+    [[ $KIND != tests ]] || chk_tool curl "cloud API access check" curl --version
+    prereq_heading "Repository requirements"
+    [[ $KIND == tests ]] || chk_tool syft "sbom" syft --version
     for t in ${HOST_TOOLS[@]+"${HOST_TOOLS[@]}"}; do # "<tool>|<what needs it>"; python modules as "py:<module>|<why>"
         name=${t%%|*} why=${t#*|}
         if [[ $name == py:* ]]; then
@@ -819,55 +962,13 @@ check_prereqs() { # host tools, then the Docker runtime, then izmachine and each
         v="${s#*=}"
         if [[ -n "${!v:-}" ]]; then chk_ok secret "${s%%=*} from \$$v"; else chk_fail secret "${s%%=*} needs \$$v set; needed by build"; fi
     done
-    if ctx=$(docker context show 2>/dev/null); then
-        endpoint=$(docker context inspect "$ctx" --format '{{.Endpoints.docker.Host}}' 2>/dev/null || echo '?')
-        src=${CONTEXT_FROM:-the current docker context}
-        if ! engine=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null); then
-            chk_fail context "$ctx ($endpoint, from $src): engine not reachable; choose a build context with setup.sh, or DOCKER_CONTEXT=<name>"
-        elif [[ $engine != linux/* ]]; then
-            chk_fail context "$ctx ($endpoint, from $src): engine $engine; builds need a Linux engine"
-        else
-            chk_ok context "$ctx ($endpoint, from $src) engine $engine, builds $PLATFORM$([[ $engine == "$PLATFORM" ]] || echo ", emulated (slower)")"
-            # The suite's own libraries live in its image; a built image is checked there, an unbuilt one builds on first use.
-            IFS='|' read -r n t _ <<<"${IMAGES[0]}"; ref=$REGISTRY/$n:$t-$SUFFIX
-            if [[ $KIND == tests && ${#SMOKE_CMD[@]} -gt 0 ]] && docker image inspect "$ref" >/dev/null 2>&1; then
-                if docker run --rm --platform "$PLATFORM" "$ref" "${SMOKE_CMD[@]}" >/dev/null 2>&1; then chk_ok runtime "$ref: suite libraries import"
-                else chk_fail runtime "$ref: SMOKE_CMD failed inside the image; make image rebuilds it"; fi
-            fi
+    # The suite's own libraries live in its image; a built image is checked there, an unbuilt one builds on first use.
+    if [[ $KIND == tests && ${#SMOKE_CMD[@]} -gt 0 && ${#IMAGES[@]} -gt 0 ]]; then
+        IFS='|' read -r n t _ <<<"${IMAGES[0]}"; ref=$REGISTRY/$n:$t-$SUFFIX
+        if docker image inspect "$ref" >/dev/null 2>&1; then
+            if docker run --rm --platform "$PLATFORM" "$ref" "${SMOKE_CMD[@]}" >/dev/null 2>&1; then chk_ok runtime "$ref: suite libraries import"
+            else chk_fail runtime "$ref: SMOKE_CMD failed inside the image; make image rebuilds it"; fi
         fi
-    else
-        chk_fail context "no docker context; needed by build"
-    fi
-    chk_tool izmachine "clouds, kubeconfig, credentials" izmachine --version
-    [[ $KIND != tests ]] || chk_tool curl "cloud API access check" curl --version
-    if command -v izmachine >/dev/null && stages=$(stage_list 2>&1); then
-        stages=$( { printf '%s\n' "$stages" | cut -f1; api_only_stages | cut -f1; } | awk 'NF' | tr '\n' ' '); prod=$(production_stages | tr '\n' ' ')
-        if [[ -n $stages ]]; then
-            chk_ok stages "${stages% }${prod:+ (production: ${prod% })}"
-        else
-            chk_fail stages "no [machine.<stage>] in .iz or .izlocal; needed by every stage target"
-        fi
-        if [[ $KIND == tests && $TEST_STAGE != no ]]; then
-            if [[ -n $ENV ]]; then clouds=("$ENV"); else read -r -a clouds <<<"$stages"; fi
-            while IFS= read -r st; do
-                [[ $st == *FAIL* ]] && PREREQ_FAIL+=("${st#*FAIL*  }")
-                printf '%s\n' "$st"
-            done < <(NUCLOUD_CREDENTIALS="${CREDENTIALS[*]-}" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
-                "${CLOUD[@]}" check "${clouds[@]}" 2>&1)
-        fi
-    elif command -v izmachine >/dev/null; then
-        chk_fail stages "$stages"
-    fi
-    # each stage's incus remote must be registered here; a stage on a remote this machine lacks is noted, not failed
-    if [[ -n $stages && $KIND != tests ]] && command -v incus >/dev/null; then
-        remotes=" $(incus remote list --format csv 2>/dev/null | cut -d, -f1 | sed 's/ (current)//' | tr '\n' ' ') "
-        while IFS=$'\t' read -r st _ r _; do
-            [[ -n $r ]] || continue
-            if [[ $remotes == *" $r "* ]]; then usable+=("$st on $r"); else unusable+=("$st (incus remote $r missing)"); fi
-        done < <(stage_list)
-        if [[ ${#usable[@]} -gt 0 ]]; then chk_ok remotes "$(printf '%s, ' "${usable[@]}" | sed 's/, $//')"
-        else chk_fail remotes "no stage's incus remote is registered; incus remote add <name> <url>"; fi
-        [[ ${#unusable[@]} -eq 0 ]] || chk_note remotes "$(printf '%s, ' "${unusable[@]}" | sed 's/, $//'); those stages are unusable here"
     fi
     if [[ ${#PREREQS_CMD[@]} -gt 0 ]]; then
         # A bash PREREQS_CMD calls chk_ok/chk_fail/chk_note/chk_tool and exits 1 on a failure; any other
@@ -877,12 +978,42 @@ check_prereqs() { # host tools, then the Docker runtime, then izmachine and each
         export -f chk_ok chk_fail chk_note chk_tool
         if ! "${PREREQS_CMD[@]}"; then chk_fail suite "repository prerequisites failed; see above"; fi
     fi
+    prereq_heading "Machine and stage access"
+    if command -v izmm >/dev/null && stages=$(stage_list 2>&1); then
+        stages=$( { printf '%s\n' "$stages" | cut -f1; api_only_stages | cut -f1; } | awk 'NF' | tr '\n' ' '); prod=$(production_stages | tr '\n' ' ')
+        if [[ -n $stages ]]; then
+            chk_ok stages "${stages% }${prod:+ (production: ${prod% })}"
+        else
+            chk_fail stages "no [machine.<stage>] in .iz or .izlocal; needed by every stage target"
+        fi
+        if [[ $KIND != tests || $TEST_STAGE != no ]]; then
+            if [[ -n $ENV ]]; then clouds=("$ENV"); else read -r -a clouds <<<"$stages"; fi
+            local credentials= report workflow=deploy
+            if [[ $KIND == tests ]]; then credentials="${CREDENTIALS[*]-}"; workflow=test; fi
+            if (( ${#clouds[@]} )); then
+                if ! report=$(NUCLOUD_SELECTED_STAGE="$ENV" NUCLOUD_FACT_WORKFLOW="$workflow" NUCLOUD_CREDENTIALS="$credentials" NUCLOUD_ACCOUNTS="${ACCOUNTS[*]-}" NUCLOUD_FACT_SETS="${FACT_SETS[*]-}" \
+                    NUCLOUD_CHECK_OK="$C_OK" NUCLOUD_CHECK_FAIL="$C_FAIL" NUCLOUD_CHECK_NAME="$C_NAME" NUCLOUD_CHECK_OFF="$C_OFF" \
+                    "${CLOUD[@]}" check "${clouds[@]}" 2>&1); then
+                    local failed_stages=()
+                    while read -r name; do
+                        [[ -z $name ]] || failed_stages+=("$name")
+                    done < <(awk '{gsub(/\033\[[0-9;]*m/, "")} $1 == "FAIL" {print $2}' <<<"$report")
+                    if (( ${#failed_stages[@]} )); then PREREQ_FAIL+=("${failed_stages[@]}")
+                    else PREREQ_FAIL+=("stage facts or access"); fi
+                fi
+                printf '%s\n' "$report"
+            fi
+        fi
+    elif command -v izmm >/dev/null; then
+        chk_fail stages "$stages"
+    fi
     if [[ ${#PREREQ_FAIL[@]} -gt 0 ]]; then
         printf '%s==> %d check(s) failed in %ds:%s %s\n' "$C_FAIL" "${#PREREQ_FAIL[@]}" "$((SECONDS - started))" "$C_OFF" "${PREREQ_FAIL[*]}" >&2
         exit 1
     fi
     printf '%s==> all checks passed in %ds:%s context %s, %d image(s)\n' "$C_OK" "$((SECONDS - started))" "$C_OFF" "$ctx" "${#IMAGES[@]}"
 }
+
 
 if [[ $KIND == tests ]]; then
     case "${1:-}" in
@@ -919,6 +1050,7 @@ case "${1:-}" in
             [[ ${#TEST_CMD[@]} -gt 0 || ${#HOST_TEST_CMD[@]} -gt 0 ]] || die "TEST_CMD missing from nucloud.env"
             [[ -z ${REPORT:-} ]] || report_files
             # Every run leaves .nucloud-logs/<stage>/suite.log and run.env; with REPORT= the EXIT trap reports it.
+            [[ $TEST_STAGE == no ]] || need_stage api  # the stage first: a run with no stage leaves nothing to report
             if [[ $TEST_STAGE != no ]]; then REPORT_STARTED=$(date -u +%s); trap 'report_after $?' EXIT; fi
             [[ $TEST_STAGE == no ]] || run_setup  # the suite prepares its own fixtures before the cases
             if [[ ${#HOST_TEST_CMD[@]} -gt 0 ]]; then
@@ -944,6 +1076,9 @@ case "${1:-}" in
         [[ ${REPORT:-} =~ ^https?:// ]] || die "REPORT=<http(s)://trackHammer> names where to send"
         report_files
         if [[ -n ${FILE:-} ]]; then python3 ./nucloud-report.py deliver "$FILE" --to "$REPORT"; else python3 ./nucloud-report.py flush --to "$REPORT"; fi ;;
+    report-status)
+        report_files
+        python3 ./nucloud-report.py status --to "${REPORT:-}" ;;
     inventory-send)
         [[ -n ${REPORT:-} ]] || die "REPORT=<http(s)://trackHammer, a directory or a .json path> names where the inventory goes"
         report_files
@@ -976,12 +1111,15 @@ case "${1:-}" in
         python3 ./nucloud-report.py validate "$out" && say "report-check: $out meets the standard" ;;
     smoke) each i_smoke ;;
     image-load) load_images ;;
-    stage-check) stage_kubeconfig; say "$ENV answers at $(stage_vm)" ;;
+    stage-check)
+        stage_kubeconfig
+        kubectl --kubeconfig "$STAGE_KC" --request-timeout=10s get --raw=/version >/dev/null
+        say "$ENV answers through its Kubernetes API" ;;
     kubeconfig) stage_kubeconfig; cat "$STAGE_KC" ;;
     running) show_running ;;
     test-timings) show_timings ;;
     deploy-only) stage_kubeconfig; load_images; each i_deploy; deploy_apply ;;
-    deploy) stage_kubeconfig; say "$ENV answers at $(stage_vm)"; each i_build; load_images; each i_deploy; deploy_apply ;;
+    deploy) stage_kubeconfig; say "$ENV kubeconfig ready"; each i_build; load_images; each i_deploy; deploy_apply ;;
     upgrade) stage_kubeconfig; each i_deploy; deploy_apply ;;  # internal: upgrade releases to images already in the VM
     push) each i_push ;;
     run) shift; IFS='|' read -r n t _ <<<"${IMAGES[0]}"; docker run --rm -it "$REGISTRY/$n:$t-$SUFFIX" "$@" ;;

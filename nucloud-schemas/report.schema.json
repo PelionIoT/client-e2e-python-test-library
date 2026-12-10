@@ -241,6 +241,34 @@
           },
           "message": {
             "type": "string"
+          },
+          "excerpt": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "output": {
+            "type": "string",
+            "maxLength": 8000
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "blocker": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
           }
         },
         "required": [
@@ -283,6 +311,30 @@
         "additionalProperties": false
       },
       "minItems": 0
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "image_digest": {
+          "type": "string"
+        },
+        "stage_api_version": {
+          "type": "string"
+        },
+        "selection_id": {
+          "type": "string"
+        },
+        "runner_version": {
+          "type": "string"
+        },
+        "parser_version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "required": [

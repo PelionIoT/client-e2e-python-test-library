@@ -2,28 +2,66 @@
 
 This repo builds the images listed in `nucloud.env` from its development
 branch: `nucloud` where the repo keeps one beside the upstream `master`, else
-`main`. The checkout lives in `<dir>/NUCLOUD/REPOS/<repo>` or
-`<dir>/NUCLOUD/TESTING/<repo>`, the layout nucloud's `setup.sh` creates, and
-has one worktree. `archive/<tag>` records the archived production image digest.
+`main`. The checkout has one worktree and lives where nucloud's `setup.sh`
+placed it, beside the Nucloud checkout or under the roots named in the
+workspace's `nucloud.conf`. `archive/<tag>` records the archived production
+image digest.
 The rules are in [nucloud standards](https://github.com/IzumaNetworks/nucloud/blob/main/docs/standards.md),
 the stages in [nucloud setup](https://github.com/IzumaNetworks/nucloud/blob/main/docs/setup.md).
+
+## Set up this machine
+
+```sh
+make install             # ./setup.sh: Nucloud's tools, this checkout's stage base, then the repo's own setup
+./setup.sh               # the same, from any directory
+```
+
+`./setup.sh` finds the Nucloud checkout through `NUCLOUD_DIR`, then
+`INFRA_ROOT` in the nearest `nucloud.conf`, then `../nucloud` and
+`../../INFRA/nucloud`. Without one it prints the expected path and changes
+nothing. It runs Nucloud's shared setup for this repository alone: the tools
+(izmm and Exonet), the stage rooms this host belongs to, the `.izlocal` that
+points the stage base at that checkout, and the build context. It then runs
+`setup.local.sh`, the repository's own setup, when the repository has one, and
+exits with its status. When the repository's own Makefile defines `install`,
+`make install` runs that rule afterwards. `make setup` is different: it
+prepares a test suite's fixtures on a stage.
 
 ## Check this machine
 
 ```sh
 make help                # targets, the variables they read, this repo's own targets
-make prereqs             # host tools, the Docker engine, izmachine, stages and each cloud's credentials
+make prereqs             # host tools, the Docker engine, izmm, stages and each cloud's credentials
 ```
 
-`make prereqs` prints each check with the tool's path and version: host
-tools first, then the Docker engine, then izmachine and the stages. In a test
-repo it ends with one line per cloud (`MACHINE=<stage>` checks one) for the
-credentials the suite needs and a read-only API check. It lists every failure
-at the end with the elapsed time, exiting 1. A stage whose incus remote this
-machine lacks is noted, not failed. Output is colored only on a terminal;
-`NO_COLOR=1` or `COLOR=never` turns color off and `COLOR=always` forces it.
-The helper needs bash 4.3 or newer first on `PATH` (on macOS,
-`brew install bash`).
+`make prereqs` groups its checks under three headings.
+
+- **Build environment** lists the common tools, their versions and the selected Docker engine when the repo builds images.
+- **Repository requirements** checks tools such as Syft for SBOMs, build secrets and repository-specific dependencies.
+- **Machine and stage access** checks declared facts and the access this repo needs. Test suites verify their selected API credentials. For image repositories, a stage kubeconfig at `~/.kube/nucloud/<stage>` must name that stage as its current context and allow listing Helm release secrets in its context namespace. Plain `make prereqs` checks every Kubernetes stage, including production stages, using read-only authorization checks. For each stage without a local kubeconfig, it checks the encrypted izmm kubeconfig. Missing credentials, denied permissions and connection errors fail the check. API-only endpoints have no Kubernetes deployment target.
+
+The summary lists failures and exits with status 1 if any check fails. Set `NO_COLOR=1` or `COLOR=never` to disable color. The helper requires Bash 4.3 or newer on `PATH`.
+
+Run `make prereqs MACHINE=k3s-ed` to check one stage. The installed
+`izmm` must support `izmm fact check`. Nucloud setup installs the CLI.
+The project's checked-in `.iz` pins the shared cloud definition in
+`[extends.clouds]`. Store shared public values in that base and declare
+suite-specific requirements under the relevant machine's `facts` table.
+Use `required_for = "all"` for every prerequisite check or list the
+workflows that need the fact. Facts without a selector are optional.
+Provide operator secrets through `izmm fact set`.
+
+The checker reads the effective definition with
+`izmm definition show --view document --format json`. Test suites select
+credential workflows through `CREDENTIALS` and `ACCOUNT`. Add explicit
+workflow names to `FACT_SETS` in `nucloud.env` when the suite needs them.
+Make passes each selector to `izmm fact check` with `--required-for`
+and reports missing or unencrypted facts by name.
+Each shared machine declares its public `cloud.api_url`, `cloud.distribution`,
+and `kubeconfig_path` in `.iz`. A named account inherits the machine's API
+URL unless it has an explicit URL. Credentials still come from the selected
+account. Suite setup owns device fixtures. A successful fact check verifies local
+availability. The API access check verifies the configured account can sign in.
 
 In a repo that has its own Makefile, `make help` ends with that Makefile's
 targets. Any target nucloud does not define runs the repo's own rule. For one
@@ -40,7 +78,7 @@ make build ONLY=<name>   # one image
 
 Builds run entirely in Docker for `linux/amd64` on the workspace's build
 context: `DOCKER_CONTEXT` in the nearest `nucloud.conf` above this checkout
-(nucloud's `setup.sh` writes `<dir>/NUCLOUD/nucloud.conf`), else in
+(nucloud's `setup.sh` writes it at the workspace root), else in
 `~/.config/nucloud/nucloud.conf`.
 `DOCKER_CONTEXT=<name>` in your shell overrides it; with neither, Docker's
 current context builds. Any Linux engine works, local or remote: an amd64 host
@@ -65,6 +103,10 @@ make deploy              # on a terminal: pick the stage from a list
 Every stage target takes `MACHINE=<stage>`. Without it, a terminal shows a
 numbered list of the stages in `.iz` and `.izlocal`; answer with a number or
 a stage name. Without a terminal, the target exits naming the stages.
+Once the stage is known, the target prints in orange the full command it
+amounts to, picked and defaulted values included, such as
+`==> make test MACHINE=k3s-trav-c REPORT=http://127.0.0.1:8766`; rerun that
+line to skip the list.
 
 `make deploy` builds the images, imports them, upgrades their releases and
 ends with the same table `make running` prints. Use
@@ -90,20 +132,20 @@ remote, and lists `k3s-golden` and `staging` under `[nucloud] production`:
 it out of the list, while `running`, `stage-check` and `kubeconfig` read it.
 `.izlocal` beside it holds private machines, such as `k3s-cypress` on the
 `cypressLinux` remote, and local overrides; it is never committed, and is
-created once from the template and left as you edit it. izmachine reads
-`~/.config/izmachine/global.iz`, then `.iz`, then `.izlocal`; a later file
+created once from the template and left as you edit it. izmm reads
+`~/.config/izmm/global.iz`, then `.iz`, then `.izlocal`; a later file
 replaces an earlier one field by field. The helper reads the same files as
 structured TOML (`nucloud-cloud.py`): a stage is a top-level
 `[machine.<stage>]` entry, and its nested `labels`, `facts` and `functions`
 tables are its metadata. A stage that no file defines, a checkout without
-`.iz` and a machine without izmachine on `PATH` each stop the run before
+`.iz` and a machine without izmm on `PATH` each stop the run before
 anything is built or imported.
 
 Each Kubernetes cloud carries `labels = { class = "kubernetes", distribution
 = "k3s" }` (or `"k8s"`) and a `kubeconfig_path` fact. The class attaches the
 shared `fetchKubeconfig` producer in `global.iz`, which caches the cloud's
-kubeconfig as an encrypted izmachine fact; a kubeconfig stored with
-`izmachine fact set <stage> kubeconfig - --secret` is enough without it.
+kubeconfig as an encrypted izmm fact; a kubeconfig stored with
+`izmm fact set <stage> kubeconfig - --secret` is enough without it.
 `deploy` points the kubeconfig at the VM's LAN address. The kubeconfig lives in a private temporary file for the run and is
 never written into the repo. The chart of each release comes from the
 release's newest record in the cluster, and the upgrade keeps the release's
@@ -116,7 +158,7 @@ such releases. The release each image goes to is the last field of its
 `nucloud.env` entry.
 
 ```sh
-make stage-check MACHINE=k3s-ed   # the stage VM answers and its kubeconfig can be fetched
+make stage-check MACHINE=k3s-ed   # check that the Kubernetes API answers using the stage kubeconfig
 make kubeconfig MACHINE=k3s-ed    # print the stage's kubeconfig; nothing is written
 make running MACHINE=k3s-ed       # a table of this repo's releases and the build each workload runs
 ```
@@ -131,17 +173,17 @@ images link to GitHub.
 A repo whose `nucloud.env` sets `KIND=tests` holds a suite instead of a service:
 
 ```sh
-make prereqs MACHINE=staging # host tools, Docker, izmachine and staging's credentials; changes nothing
+make prereqs MACHINE=staging # host tools, Docker, izmm and staging's credentials; changes nothing
 make setup MACHINE=staging   # create or verify the suite's own fixtures; safe to repeat
 make test MACHINE=staging    # run setup, then the suite against the stage's API
 ```
 
 Without `MACHINE=`, a terminal offers the stages. Credentials are encrypted
-izmachine facts on each cloud, never files: `cloud.api_key`, and for suites
+izmm facts on each cloud, never files: `cloud.api_key`, and for suites
 that log in `cloud.admin_user`, `cloud.admin_password`, `cloud.root_user` and
 `cloud.root_password`; `cloud.api_url` names an API other than
 `https://api.<stage>.izuma.io`. Store one with
-`izmachine fact set <stage> cloud.api_key - --secret`, which reads the value
+`izmm fact set <stage> cloud.api_key - --secret`, which reads the value
 from standard input. `CREDENTIALS=` in `nucloud.env` names the ones
 `make prereqs` requires; the suite receives every one the cloud holds as
 `NUCLOUD_API_KEY`, `NUCLOUD_USER` and so on. `ACCOUNT=<name>` runs as another
@@ -179,6 +221,53 @@ passwords, every `ak_` API key, and every private key, PEM or base64-encoded
 (one token, or a wrapped block of base64 lines). The runner masks the logs it
 keeps with the same file.
 
+### Registered targets
+
+Pass the machine key from `.iz` or `.izlocal` to `make test MACHINE=<machine>`.
+For example, a private machine with a custom API port and a device TCP listener
+can declare its public configuration in `.izlocal`:
+
+```toml
+[machine.example-cloud]
+provider = "incus"
+remote = "example-remote"
+
+[machine.example-cloud.facts]
+lwm2m_tcp_origin = "coaps://device.example.test:5684"
+```
+
+The operator sets `cloud.api_url` to the provisioned HTTPS origin, including
+any nondefault port. Use the provisioned LwM2M TCP listener for
+`lwm2m_tcp_origin` when a suite connects a device. Keep credentials in encrypted
+izmm facts. A private administrative listener belongs to the provisioning
+tool that uses it.
+
+A suite that verifies its destination sets `TARGET_BINDING=required` in
+`nucloud.env`. The host resolves the selected registration and account, then
+copies their public target record into the container before it starts. The
+container wrapper runs `python3 ./nucloud-target.py verify` before its first
+request. A wrapper that writes cloud data uses `verify --write`, which also
+checks the registered read-only policy. Host wrappers use `verify-host` with
+the same option. Each suite retains its account and resource ownership checks.
+
+Device suites resolve the TLS listener separately from the API. Inspect the
+registered bootstrap, LwM2M or native TCP listener with
+`python3 nucloud-device-target.py check <machine> --service <bootstrap|lwm2m|lwm2m_tcp>`.
+The public device catalog records the listeners from the platform's rendered
+bootstrap server ConfigMap. An operator can supply an exact `bootstrap_origin`,
+`lwm2m_origin` or `lwm2m_tcp_origin` machine fact in `.izlocal` for a private
+listener. An absent or different listener stops the device connection.
+
+The public certificate monitor checks eight TLS roles. A registered
+`api.<base>` machine uses the original service names under `<base>`. For a
+custom service layout, set the `certificate_endpoints` machine fact in
+`.izlocal` to a TOML table. Set `portal`, `admin`, `utils`, `grafana`, and
+`gateways` to HTTPS origins and `lwm2m` and `bootstrap` to CoAPS origins.
+The API role uses the registered HTTPS origin and port. If the table
+includes `api`, its value must match that registration. Inspect the eight
+roles with `python3 nucloud-certificate-targets.py check <machine>` in the
+monitor checkout. The image runs without account credentials or alert delivery.
+
 The shared checks cover what every repo needs. `nucloud.env` adds this
 repo's own needs, and `make prereqs` runs them in the same colored format:
 
@@ -186,7 +275,7 @@ repo's own needs, and `make prereqs` runs them in the same colored format:
   tools and python3 modules, each with what needs it.
 - `CREDENTIALS=(API_KEY USER PASSWORD)` names the `cloud.*` facts each cloud
   must hold.
-- `PREREQS_CMD=(scripts/nucloud-prereqs.sh)` runs last, read-only, for
+- `PREREQS_CMD=(scripts/nucloud-prereqs.sh)` runs in the repository section, read-only, for
   anything else: repo-specific facts such as `bdd.hsm.signing_key`, or a
   tool needed only for one feature. A bash script calls `chk_ok`,
   `chk_fail`, `chk_note` and `chk_tool`; a script in another language prints
@@ -254,13 +343,14 @@ make inventory-send REPORT=http://127.0.0.1:8766             # send this repo's 
 make report-check MACHINE=k3s-golden                         # build and check a report from the last run
 ```
 
+Set `[nucloud] report = "http://127.0.0.1:8766"` in the untracked `.izlocal` to report normal `make test` runs without a command-line destination. `Makefile.nucloud` applies this default, and the Nucloud entrypoint applies it to both isolated and native targets; `make help` shows the value in force. An environment or command-line `REPORT` overrides it, and an explicit empty `REPORT=` disables reporting. `make entrypoint-here DIR=<checkout>` in the Nucloud source checkout refreshes this wrapper without replacing the checkout's stamped templates or tag files.
+
 - `REPORT_TOKEN=` is the bearer token a central trackHammer asks for. It is never
   printed or written to a file.
 - A report trackHammer cannot be reached for waits in `.nucloud-logs/reports/pending/`
   until `make report-send`. A report outside trackHammer's standard is never sent; it
   waits in `.nucloud-logs/reports/invalid/` beside a file naming each problem.
-- Reporting never changes the exit code of `make test`, and without `REPORT=` a run
-  reports nothing.
+- Reporting leaves the exit code of `make test` unchanged. A run with neither a configured destination nor a `REPORT` override reports nothing.
 - Every run keeps the suite's masked output as `.nucloud-logs/<stage>/suite.log`.
   The cases come from it, and from JUnit or robot files the run writes, through the
   stamped `nucloud-parse.py`. A suite whose output names no case reports one case for
