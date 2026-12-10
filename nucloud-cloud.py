@@ -474,6 +474,18 @@ def line(ok, name, text):
     return ok
 
 
+def readable_secret(cloud, row):
+    """True when izmm fact check could not open a stored secret but izmm fact get decrypts it to a
+    nonempty value. On macOS, fact check reads the master key with keychain interaction disabled,
+    which a keychain item whose access list names only the security tool refuses."""
+    if row.get('status') != 'resolution_error' or not row.get('name', '').startswith('cloud.'):
+        return False
+    try:
+        return bool(read_fact(cloud, row['name'], secret=True).strip())
+    except Problem:
+        return False
+
+
 def declared_check(cloud, declared, wanted, account, root):
     sets = os.environ.get('NUCLOUD_FACT_SETS', '').split()
     groups = {workflow.strip() for spec in declared.values() if isinstance(spec, dict)
@@ -494,11 +506,11 @@ def declared_check(cloud, declared, wanted, account, root):
                             stdin=subprocess.DEVNULL)
     try:
         report = json.loads(result.stdout)
-        failures = [row['name'] + ' ' + row['status'] for row in report['requirements']
-                    if row['status'] != 'satisfied']
+        unmet = [row for row in report['requirements'] if row['status'] != 'satisfied']
+        failures = [row['name'] + ' ' + row['status'] for row in unmet if not readable_secret(cloud, row)]
         if report.get('error'):
             failures.append(report['error']['reason'])
-        if result.returncode or report['ok'] is not True or failures:
+        if failures or ((result.returncode or report['ok'] is not True) and not unmet):
             raise Problem(', '.join(failures) or 'izmm fact check failed')
     except (ValueError, KeyError, TypeError) as exc:
         raise Problem('install izmm with fact check support and retry make prereqs') from exc

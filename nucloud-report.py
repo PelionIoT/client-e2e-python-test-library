@@ -16,6 +16,11 @@ repo's own report-parser.py when nucloud.env says REPORT_PARSER=own). No test ch
       validate, then send (DEST is http(s)://...) or copy (DEST is a directory or a .json path); an invalid file
       goes to .nucloud-logs/reports/invalid/ with its violations and is never sent
   nucloud-report.py flush --to URL            send every pending report
+  nucloud-report.py status [--to URL]         pending and refused documents, the latest receipts, server health
+
+A send retries a connection failure, 429 or 5xx (REPORT_RETRIES attempts, REPORT_RETRY_DELAY seconds growing 3x)
+and verifies trackHammer's receipt (sha256 and case count) before it counts a document delivered; receipts are kept
+in .nucloud-logs/reports/receipts.jsonl. Every deliver sends kept documents first.
 
 REPORT_TOKEN in the environment is sent as a bearer token and never printed. Exit status: 0 when the document
 reached its destination or was kept for a later send; 1 when it is invalid; 2 on a usage error. Python 3 standard
@@ -166,11 +171,84 @@ def run_cases(text, stage, since, exit_code, outcome, ms):
     merged = {}
     for r in rows:
         c = {'id': r['case'], 'verdict': r['verdict'], 'duration_ms': int(r['ms']) if str(r.get('ms', '')).isdigit() else 0}
-        if r.get('message'):
-            c['message'] = r['message']
+        for k in DETAIL:
+            if r.get(k):
+                c[k] = r[k]
         merged.pop(c['id'], None)
         merged[c['id']] = c  # a case the log names twice keeps its last verdict, as nucloud's ledger does
     return list(merged.values()), outcome
+
+
+DETAIL = ('message', 'excerpt', 'output', 'started_at', 'attempts')
+BLOCKERS = [  # the first pattern a blocked case's reason matches names its class
+    ('setup', r'setup failed|no case ran|image build failed|prereq|missing local|not installed'),
+    ('credential', r'\b40[13]\b|unauthori[sz]ed|forbidden|api[ _-]?key|token (?:rejected|expired|invalid)|keychain|publickey'),
+    ('network', r'connection (?:refused|reset|aborted)|timed? ?out|could not resolve|name or service not known|unreachable|ECONNREFUSED|EHOSTUNREACH'),
+    ('fixture', r'fixture|conftest|setup_(?:class|module|method|function)|before(?:all|each)|background'),
+    ('stage', r'\b5\d\d\b|service unavailable|bad gateway|k3s|kubectl|pod '),
+]
+
+
+def blocker(message):
+    for name, pattern in BLOCKERS:
+        if re.search(pattern, message or '', re.I):
+            return name
+    return 'unclassified'
+
+
+def inventory_tags():
+    try:
+        t = tags_module()
+        return {c: list(tags) for c, (tags, _, _) in t.cases(t.vocabulary()).items()}
+    except Exception:
+        return {}
+
+
+def detailed(cases):
+    """The cases with their inventory tags and a blocker class for each blocked case, and every detail string
+    (message, excerpt, output) passed through nucloud-redact.py in one call."""
+    tags = inventory_tags()
+    for c in cases:
+        if tags.get(c['id']):
+            c['tags'] = tags[c['id']]
+        if c['verdict'] in ('blocked', 'error') or (c['verdict'] == 'not_run' and c['id'].startswith('suite.')):
+            c['blocker'] = blocker(c.get('message', '') + '\n' + c.get('excerpt', ''))
+    texts = [{k: c[k] for k in ('message', 'excerpt', 'output') if k in c} for c in cases]
+    if any(texts):
+        try:
+            clean = json.loads(redacted(json.dumps(texts).encode()))
+        except ValueError:  # a mask that broke the JSON: keep no detail text rather than unmasked text
+            clean = [{} for _ in texts]
+        for c, t in zip(cases, clean):
+            for k in ('message', 'excerpt', 'output'):
+                c.pop(k, None)
+                if t.get(k):
+                    limit = {'excerpt': 4000, 'output': 8000}.get(k)
+                    c[k] = t[k] if not limit or len(t[k]) <= limit else (t[k][-limit:] if k == 'output' else t[k][:limit])
+    return cases
+
+
+def context(image, sel):
+    """What produced the run, for the report's optional `context`: suite revision, test image digest, stage API
+    version, selection, runner and parser versions. Unknown values are left out."""
+    import hashlib
+    digest = os.environ.get('NUCLOUD_IMAGE_DIGEST', '')
+    if not digest and image:
+        try:
+            r = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], capture_output=True, text=True, timeout=15)
+            digest = r.stdout.strip() if r.returncode == 0 else ''
+        except (OSError, subprocess.TimeoutExpired):
+            digest = ''
+    own = (os.environ.get('REPORT_PARSER') or env_file('nucloud.env').get('REPORT_PARSER', '')) == 'own'
+    parse_file = ROOT / 'report-parser.py' if own else HERE / 'nucloud-parse.py'
+    template = env_file('Makefile.nucloud').get('NUCLOUD_VERSION', '')
+    chosen = json.dumps([sel['tags'], sel['exclude_tags'], sel['env']], sort_keys=True)
+    out = {'revision': git('describe', '--always', '--dirty', '--tags'), 'image_digest': digest,
+           'stage_api_version': os.environ.get('NUCLOUD_STAGE_API_VERSION', ''),
+           'selection_id': 'default' if sel['default'] else 'sel-' + hashlib.sha256(chosen.encode()).hexdigest()[:12],
+           'runner_version': os.environ.get('NUCLOUD_RUNNER_VERSION') or (f'nucloud {template}' if template else ''),
+           'parser_version': f'{parse_file.name} {hashlib.sha256(parse_file.read_bytes()).hexdigest()[:12]}' if parse_file.exists() else ''}
+    return {k: v for k, v in out.items() if v}
 
 
 def summary(cases):
@@ -211,14 +289,19 @@ def build(a):
     since = datetime.datetime.fromisoformat(started.replace('Z', '+00:00')).timestamp() - 5
     ms = max(0, int((datetime.datetime.fromisoformat(ended.replace('Z', '+00:00')) - datetime.datetime.fromisoformat(started.replace('Z', '+00:00'))).total_seconds() * 1000))
     cases, outcome = run_cases(text, a.stage, since, a.exit, a.outcome, ms)
+    cases = detailed(cases)
     rid = ulid()
     producer = {'kind': a.producer, 'host': socket.gethostname().split('.')[0] or 'host', 'run_id': a.run_id or rid}
     if a.producer == 'ci':
         producer['ci'] = {'provider': os.environ.get('CI_PROVIDER', ''), 'run_url': os.environ.get('CI_RUN_URL', ''), 'job': os.environ.get('CI_JOB', '')}
+    sel = selection()
     doc = {'schema': 'trackhammer.report/v1', 'report_id': rid, 'producer': producer, 'repo': repo_identity(a.image),
-           'stage': {'name': a.stage, 'api_url': os.environ.get('NUCLOUD_API_URL', '')}, 'selection': selection(),
+           'stage': {'name': a.stage, 'api_url': os.environ.get('NUCLOUD_API_URL', '')}, 'selection': sel,
            'started_at': started, 'ended_at': ended, 'exit_code': a.exit, 'outcome': outcome,
            'summary': summary(cases), 'cases': cases, 'attachments': attachments(a.stage, log, since)}
+    ctx = context(a.image, sel)
+    if ctx:
+        doc['context'] = ctx
     write(a.out, doc)
 
 
@@ -302,7 +385,7 @@ TYPES = {'object': dict, 'array': list, 'string': str, 'boolean': bool}
 
 def check(value, schema, path, errors):
     """A JSON Schema subset: type, required, properties, additionalProperties, items, enum, const, pattern,
-    minLength, minimum, minItems, format date-time."""
+    minLength, maxLength, minimum, minItems, format date-time."""
     ty = schema.get('type')
     if ty == 'integer':
         if not isinstance(value, int) or isinstance(value, bool):
@@ -319,6 +402,8 @@ def check(value, schema, path, errors):
     if isinstance(value, str):
         if len(value) < schema.get('minLength', 0):
             errors.append(f'{path}: must not be empty')
+        if 'maxLength' in schema and len(value) > schema['maxLength']:
+            errors.append(f'{path}: longer than {schema["maxLength"]} characters')
         if 'pattern' in schema and not re.search(schema['pattern'], value):
             errors.append(f'{path}: {value!r} does not match {schema["pattern"]}')
         if schema.get('format') == 'date-time':
@@ -402,6 +487,11 @@ def violations(path):
 
 # --- transport ------------------------------------------------------------------------------------------------
 
+RETRIES = int(os.environ.get('REPORT_RETRIES', '4'))          # attempts per send before the document is kept
+RETRY_DELAY = float(os.environ.get('REPORT_RETRY_DELAY', '1'))  # seconds before the 2nd attempt; x3 each after
+REPORTS = ROOT / '.nucloud-logs' / 'reports'
+
+
 def post(path, url):
     doc = json.loads(Path(path).read_text())
     endpoint = url.rstrip('/') + '/api/v1/' + ENDPOINT[doc['schema']]
@@ -418,10 +508,62 @@ def post(path, url):
             return e.code, {}
 
 
+def transmit(path, url):
+    """post() with retries: a connection failure, 429 or 5xx waits RETRY_DELAY, 3x, 9x seconds and tries again.
+    Returns (code, body), or raises the last connection error."""
+    for attempt in range(max(RETRIES, 1)):
+        if attempt:
+            time.sleep(RETRY_DELAY * 3 ** (attempt - 1))
+        try:
+            code, body = post(path, url)
+        except (OSError, urllib.error.URLError):
+            if attempt == max(RETRIES, 1) - 1:
+                raise
+            continue
+        if code == 429 or code >= 500:
+            if attempt == max(RETRIES, 1) - 1:
+                return code, body
+            continue
+        return code, body
+
+
+def digest(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def receipt_problem(path, body):
+    """Why the server's receipt does not match what was sent, or '' when it does. A server without receipts
+    (trackHammer before 0.2) is taken at its word."""
+    receipt = body.get('receipt')
+    if not isinstance(receipt, dict):
+        return ''
+    doc = json.loads(Path(path).read_text())
+    if receipt.get('sha256') != digest(path):
+        return f'receipt sha256 {str(receipt.get("sha256"))[:12]} differs from the document sent ({digest(path)[:12]})'
+    if doc.get('schema') != 'trackhammer.void/v1' and receipt.get('cases') != len(doc.get('cases', [])):
+        return f'receipt counts {receipt.get("cases")} cases; the document has {len(doc.get("cases", []))}'
+    return ''
+
+
+def remember(path, url, code, body):
+    """Append the verified receipt to .nucloud-logs/reports/receipts.jsonl: the runner and `make report-status` read it."""
+    doc = json.loads(Path(path).read_text())
+    receipt = body.get('receipt') if isinstance(body.get('receipt'), dict) else {}
+    row = {'at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'file': Path(path).name,
+           'kind': ENDPOINT.get(doc.get('schema'), ''), 'id': receipt.get('id') or doc.get('report_id') or doc.get('repo', {}).get('name', ''),
+           'run_id': (doc.get('producer') or {}).get('run_id', ''), 'sha256': receipt.get('sha256') or digest(path),
+           'cases': receipt.get('cases', len(doc.get('cases', []))), 'known': code == 200, 'verified': bool(receipt),
+           'server': re.sub(r'//[^/@]*@', '//', url.rstrip('/'))}
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    with (REPORTS / 'receipts.jsonl').open('a') as f:
+        f.write(json.dumps(row) + '\n')
+
+
 def kept(stage, sub, path):
     """A copy of the document in .nucloud-logs/reports/<pending|invalid>/: outside the stage folders, which every
     make test empties, so a report kept for a later send survives the next run."""
-    d = ROOT / '.nucloud-logs' / 'reports' / sub
+    d = REPORTS / sub
     d.mkdir(parents=True, exist_ok=True)
     dest = d / Path(path).name
     if Path(path).resolve() != dest.resolve():
@@ -429,24 +571,44 @@ def kept(stage, sub, path):
     return dest
 
 
+def refused(stage, path, url, errors, why):
+    bad = kept(stage, 'invalid', path)
+    bad.with_suffix('.violations.txt').write_text('\n'.join(errors) + '\n')
+    if Path(path).resolve() != bad.resolve() and Path(path).parent.resolve() == (REPORTS / 'pending').resolve():
+        Path(path).unlink()
+    say(f'{url} {why} ({len(errors)} violation(s)); see {bad.with_suffix(".violations.txt").relative_to(ROOT)}')
+    return 1
+
+
 def send(path, url, stage):
-    """POST one document; a refusal by the server (400) is invalid, anything else unreachable keeps it pending."""
+    """POST one document with retries and verify the receipt. Delivered: recorded in receipts.jsonl (a kept copy
+    leaves pending/). Unreachable, 401/403, 429, 5xx or a receipt that does not match: kept in pending/ for the
+    next send. Refused (400) or conflicting (409): moved to invalid/ with the server's reasons, never resent."""
+    pending = Path(path).parent.resolve() == (REPORTS / 'pending').resolve()
     try:
-        code, body = post(path, url)
+        code, body = transmit(path, url)
     except (OSError, urllib.error.URLError) as e:
         dest = kept(stage, 'pending', path)
-        say(f'{url} unreachable ({getattr(e, "reason", e)}); kept for `make report-send`: {dest.relative_to(ROOT)}')
+        say(f'{url} unreachable after {max(RETRIES, 1)} attempt(s) ({getattr(e, "reason", e)}); kept for `make report-send`: {dest.relative_to(ROOT)}')
         return 0
     if code in (200, 201):
+        problem = receipt_problem(path, body)
+        if problem:
+            dest = kept(stage, 'pending', path)
+            say(f'{url} receipt does not match: {problem}; kept for `make report-send`: {dest.relative_to(ROOT)}')
+            return 0
+        remember(path, url, code, body)
         say(f'{"already recorded" if code == 200 else "sent"} {what(path)}: {where(url, body, path)}')
+        if pending:
+            Path(path).unlink()
         return 0
     if code == 400:
-        dest = kept(stage, 'invalid', path)
-        dest.with_suffix('.violations.txt').write_text('\n'.join(body.get('errors') or [str(body)]) + '\n')
-        say(f'{url} refused it ({len(body.get("errors") or [])} violation(s)); see {dest.with_suffix(".violations.txt").relative_to(ROOT)}')
-        return 1
+        return refused(stage, path, url, body.get('errors') or [str(body)], 'refused it')
+    if code == 409:
+        return refused(stage, path, url, body.get('errors') or ['conflict'], 'holds a different document under the same ID')
     dest = kept(stage, 'pending', path)
-    say(f'{url} answered {code}; kept for `make report-send`: {dest.relative_to(ROOT)}')
+    hint = '; set REPORT_TOKEN to this host\'s token' if code in (401, 403) else ''
+    say(f'{url} answered {code}{hint}; kept for `make report-send`: {dest.relative_to(ROOT)}')
     return 0
 
 
@@ -477,6 +639,7 @@ def deliver(path, dest, stage):
         say(f'not sent: {len(errors)} violation(s) of the standard; see {bad.with_suffix(".violations.txt").relative_to(ROOT)}')
         return 1
     if re.match(r'^https?://', dest):
+        flush(dest, quiet=True)  # documents an earlier run kept go first, so the server sees runs in order
         return send(path, dest, stage)
     out = Path(dest)
     if not out.is_absolute():
@@ -491,31 +654,54 @@ def deliver(path, dest, stage):
     return 0
 
 
-def flush(url):
-    pending = sorted((ROOT / '.nucloud-logs/reports/pending').glob('*.json'))
+def flush(url, quiet=False):
+    pending = sorted((REPORTS / 'pending').glob('*.json'))
     if not pending:
-        say('nothing pending')
+        if not quiet:
+            say('nothing pending')
         return 0
+    say(f'sending {len(pending)} kept document(s) to {re.sub(r"//[^/@]*@", "//", url)}')
     rc = 0
     for p in pending:
-        stage = ''
-        try:
-            code, body = post(p, url)
-        except (OSError, urllib.error.URLError) as e:
-            say(f'{url} unreachable ({getattr(e, "reason", e)}); {len(pending)} report(s) stay pending')
-            return 0
-        if code in (200, 201):
-            say(f'{"already recorded" if code == 200 else "sent"} {what(p)}: {where(url, body, p)}')
-            p.unlink()
-        elif code == 400:
-            bad = kept(stage, 'invalid', p)
-            bad.with_suffix('.violations.txt').write_text('\n'.join(body.get('errors') or [str(body)]) + '\n')
-            p.unlink()
-            say(f'{url} refused {p.name}; moved to {bad.relative_to(ROOT)}')
-            rc = 1
-        else:
-            say(f'{url} answered {code} for {p.name}; it stays pending')
+        rc |= send(p, url, '')
+        if p.exists():  # still pending: the server is unreachable or refusing tokens; the rest would only wait too
+            left = len(list((REPORTS / 'pending').glob('*.json')))
+            say(f'{left} document(s) stay pending')
+            break
     return rc
+
+
+def age(path):
+    s = int(time.time() - Path(path).stat().st_mtime)
+    return f'{s // 86400}d' if s >= 86400 else f'{s // 3600}h' if s >= 3600 else f'{s // 60}m'
+
+
+def status(url=''):
+    """What has not reached trackHammer: kept and refused documents, the latest receipts, and the server's health."""
+    pending = sorted((REPORTS / 'pending').glob('*.json'))
+    invalid = sorted((REPORTS / 'invalid').glob('*.json'))
+    print(f'pending: {len(pending)}')
+    for p in pending:
+        print(f'  {age(p):>4} {what(p)}  {p.relative_to(ROOT)}')
+    print(f'invalid: {len(invalid)}')
+    for p in invalid:
+        v = p.with_suffix('.violations.txt')
+        first = v.read_text().splitlines()[0] if v.exists() and v.read_text().strip() else 'no reasons recorded'
+        print(f'  {age(p):>4} {what(p)}  {first[:160]}')
+    log = REPORTS / 'receipts.jsonl'
+    rows = [json.loads(l) for l in log.read_text().splitlines() if l.strip()] if log.exists() else []
+    print(f'delivered: {len(rows)}' + (f' (latest {rows[-1]["at"]})' if rows else ''))
+    for r in rows[-5:]:
+        print(f'  {r["at"]} {r["kind"]:<9} {r["id"]} sha256 {r["sha256"][:12]} {r["cases"]} cases'
+              f'{" (already recorded)" if r.get("known") else ""}{"" if r.get("verified") else " (no receipt)"} -> {r["server"]}')
+    if re.match(r'^https?://', url or ''):
+        try:
+            with urllib.request.urlopen(url.rstrip('/') + '/healthz', timeout=10) as r:
+                h = json.loads(r.read() or b'{}')
+            print(f'server: {re.sub(r"//[^/@]*@", "//", url)} {h.get("status", "ok")} (trackHammer {h.get("version", "?")}, revision {h.get("revision", "?")})')
+        except (OSError, urllib.error.URLError, ValueError) as e:
+            print(f'server: {re.sub(r"//[^/@]*@", "//", url)} unreachable ({getattr(e, "reason", e)})')
+    return 1 if invalid else 0
 
 
 def main(argv):
@@ -543,6 +729,8 @@ def main(argv):
         s.add_argument('--stage', default='')
     f = sub.add_parser('flush')
     f.add_argument('--to', required=True)
+    st = sub.add_parser('status')
+    st.add_argument('--to', default='')
     a = ap.parse_args(argv)
     if a.cmd == 'build':
         build(a)
@@ -563,6 +751,8 @@ def main(argv):
         return deliver(a.file, a.to, a.stage)
     elif a.cmd == 'flush':
         return flush(a.to)
+    elif a.cmd == 'status':
+        return status(a.to)
     return 0
 
 

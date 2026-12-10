@@ -1076,6 +1076,9 @@ case "${1:-}" in
         [[ ${REPORT:-} =~ ^https?:// ]] || die "REPORT=<http(s)://trackHammer> names where to send"
         report_files
         if [[ -n ${FILE:-} ]]; then python3 ./nucloud-report.py deliver "$FILE" --to "$REPORT"; else python3 ./nucloud-report.py flush --to "$REPORT"; fi ;;
+    report-status)
+        report_files
+        python3 ./nucloud-report.py status --to "${REPORT:-}" ;;
     inventory-send)
         [[ -n ${REPORT:-} ]] || die "REPORT=<http(s)://trackHammer, a directory or a .json path> names where the inventory goes"
         report_files

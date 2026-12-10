@@ -71,6 +71,10 @@ test:  ## Run the repo's unit tests inside the Dockerfile's test target, if it h
 report-send:  ## Send a kept report to trackHammer: FILE=<report.json>, or every pending one; REPORT=<url>
 	@./makehelp-nucloud.sh report-send
 
+.PHONY: report-status
+report-status:  ## List reports not yet in trackHammer (pending, refused), the latest receipts and the server's health
+	@./makehelp-nucloud.sh report-status
+
 .PHONY: inventory-send
 inventory-send:  ## Send this repo's cases, tags and about text to trackHammer: REPORT=<url or path>
 	@./makehelp-nucloud.sh inventory-send
