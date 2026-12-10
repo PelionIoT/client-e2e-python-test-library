@@ -22,7 +22,8 @@ A send retries a connection failure, 429 or 5xx (REPORT_RETRIES attempts, REPORT
 and verifies trackHammer's receipt (sha256 and case count) before it counts a document delivered; receipts are kept
 in .nucloud-logs/reports/receipts.jsonl. Every deliver sends kept documents first.
 
-REPORT_TOKEN in the environment is sent as a bearer token and never printed. Exit status: 0 when the document
+The bearer token is REPORT_TOKEN, else the encrypted izmachine fact trackhammer.token of the stage, else of
+k3s-golden; it is never printed. Under GitHub Actions the producer is `ci`. Exit status: 0 when the document
 reached its destination or was kept for a later send; 1 when it is invalid; 2 on a usage error. Python 3 standard
 library only."""
 import argparse
@@ -293,7 +294,11 @@ def build(a):
     rid = ulid()
     producer = {'kind': a.producer, 'host': socket.gethostname().split('.')[0] or 'host', 'run_id': a.run_id or rid}
     if a.producer == 'ci':
-        producer['ci'] = {'provider': os.environ.get('CI_PROVIDER', ''), 'run_url': os.environ.get('CI_RUN_URL', ''), 'job': os.environ.get('CI_JOB', '')}
+        gh = os.environ.get('GITHUB_ACTIONS') == 'true'
+        run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+                   if gh else '')
+        producer['ci'] = {'provider': os.environ.get('CI_PROVIDER') or ('github' if gh else ''), 'run_url': os.environ.get('CI_RUN_URL') or run_url,
+                          'job': os.environ.get('CI_JOB') or os.environ.get('GITHUB_JOB', '')}
     sel = selection()
     doc = {'schema': 'trackhammer.report/v1', 'report_id': rid, 'producer': producer, 'repo': repo_identity(a.image),
            'stage': {'name': a.stage, 'api_url': os.environ.get('NUCLOUD_API_URL', '')}, 'selection': sel,
@@ -496,8 +501,9 @@ def post(path, url):
     doc = json.loads(Path(path).read_text())
     endpoint = url.rstrip('/') + '/api/v1/' + ENDPOINT[doc['schema']]
     req = urllib.request.Request(endpoint, data=Path(path).read_bytes(), method='POST', headers={'Content-Type': 'application/json'})
-    if os.environ.get('REPORT_TOKEN'):
-        req.add_header('Authorization', 'Bearer ' + os.environ['REPORT_TOKEN'])
+    token = write_token()
+    if token:
+        req.add_header('Authorization', 'Bearer ' + token)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.loads(r.read() or b'{}')
@@ -506,6 +512,32 @@ def post(path, url):
             return e.code, json.loads(e.read() or b'{}')
         except ValueError:
             return e.code, {}
+
+
+_TOKEN = []
+
+
+def write_token():
+    """This runner's trackHammer write token: REPORT_TOKEN, else the encrypted izmachine fact trackhammer.token of the
+    stage under test (ENV or MACHINE), else of k3s-golden, which every stamped .iz declares (an Edge gateway is not).
+    Read through a private file and never printed; '' when none exists."""
+    if not _TOKEN:
+        value = os.environ.get('REPORT_TOKEN', '')
+        stage = os.environ.get('ENV') or os.environ.get('MACHINE') or ''
+        for machine in ([stage] if stage else []) + (['k3s-golden'] if stage != 'k3s-golden' else []):
+            if value or not shutil.which('izmm'):
+                break
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix='nucloud-report-') as d:
+                try:
+                    r = subprocess.run(['izmm', 'fact', 'get', machine, 'trackhammer.token', '--file', d + '/t', '--format', 'json'],
+                                       cwd=ROOT, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+                    if r.returncode == 0 and Path(d + '/t').is_file():
+                        value = Path(d + '/t').read_text().strip()
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        _TOKEN.append(value)
+    return _TOKEN[0]
 
 
 def transmit(path, url):
@@ -585,6 +617,8 @@ def send(path, url, stage):
     leaves pending/). Unreachable, 401/403, 429, 5xx or a receipt that does not match: kept in pending/ for the
     next send. Refused (400) or conflicting (409): moved to invalid/ with the server's reasons, never resent."""
     pending = Path(path).parent.resolve() == (REPORTS / 'pending').resolve()
+    if stage and not os.environ.get('ENV'):
+        os.environ['ENV'] = stage  # write_token() reads the stage's fact
     try:
         code, body = transmit(path, url)
     except (OSError, urllib.error.URLError) as e:
@@ -715,7 +749,8 @@ def main(argv):
     b.add_argument('--exit', type=int, required=True)
     b.add_argument('--outcome', default='completed', choices=('completed', 'timeout', 'interrupted', 'not_run'))
     b.add_argument('--image', default='')
-    b.add_argument('--producer', default=os.environ.get('REPORT_PRODUCER', 'manual'), choices=('manual', 'runner', 'ci'))
+    b.add_argument('--producer', default=os.environ.get('REPORT_PRODUCER') or ('ci' if os.environ.get('GITHUB_ACTIONS') == 'true' else 'manual'),
+                   choices=('manual', 'runner', 'ci'))
     b.add_argument('--run-id', default=os.environ.get('NUCLOUD_REPORT_RUN_ID', ''))
     b.add_argument('--out', required=True)
     i = sub.add_parser('inventory')

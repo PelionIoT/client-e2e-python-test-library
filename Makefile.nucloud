@@ -19,9 +19,9 @@ MACHINE          ?= $(ENV)
 override ENV     := $(MACHINE)
 ONLY             ?=
 
-# REPORT unset: [nucloud] report in the untracked .izlocal names this system's trackHammer; REPORT= turns it off.
+# REPORT unset: [nucloud] report in the untracked .izlocal, else the central trackHammer https://trackhammer.cortex.izuma.io; REPORT= turns it off.
 ifeq ($(origin REPORT),undefined)
-REPORT := $(shell python3 -c 'import pathlib,sys; toml=__import__("tomllib" if sys.version_info >= (3,11) else "tomli"); p=pathlib.Path(".izlocal"); print(toml.loads(p.read_text()).get("nucloud",{}).get("report","") if p.is_file() else "")' 2>/dev/null)
+REPORT := $(shell python3 -c 'import pathlib,sys; toml=__import__("tomllib" if sys.version_info >= (3,11) else "tomli"); p=pathlib.Path(".izlocal"); print(toml.loads(p.read_text()).get("nucloud",{}).get("report","https://trackhammer.cortex.izuma.io") if p.is_file() else "https://trackhammer.cortex.izuma.io")' 2>/dev/null)
 endif
 
 export BUILD_NUMBER IMAGE_SUFFIX ENV ONLY COLOR TAGS EXCLUDE_TAGS UPDATE REPORT REPORT_TOKEN FILE
