@@ -31,6 +31,7 @@
 #   TEST_FRAMEWORK=behave         # tests: how TAGS= reaches the suite: behave|cucumber|pytest|none (default)
 #   ACCOUNTS=(staging=edge)       # tests: the cloud.accounts.<name> a stage uses unless ACCOUNT= is given
 #   REPORT_PARSER=own             # tests: report cases from this repo's report-parser.py instead of nucloud-parse.py
+#   PORTAL_TARGET=required        # tests: this repo's nucloud-portal.py installs the registered portal account into the suite container
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 ENV="${MACHINE:-${ENV:-}}"
@@ -688,7 +689,10 @@ stage_account() { # ACCOUNT from ACCOUNTS=(<stage>=<account>) for this stage, un
     local p
     [[ -z ${ACCOUNT:-} ]] || return 0
     for p in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
-        if [[ ${p%%=*} == "$ENV" ]]; then ACCOUNT=${p#*=}; export ACCOUNT; say "account: $ACCOUNT (ACCOUNTS in nucloud.env)"; fi
+        if [[ ${p%%=*} == "$ENV" ]]; then
+            ACCOUNT=${p#*=} NUCLOUD_STAGE_ACCOUNT=${p#*=}; export ACCOUNT NUCLOUD_STAGE_ACCOUNT
+            say "account: $ACCOUNT (ACCOUNTS in nucloud.env)"
+        fi
     done
 }
 EXTRA_ENV=()
@@ -802,7 +806,11 @@ suite() { # suite <verb> <command...>: run a command of the suite image against 
     # A remote BuildKit session can time out; one retry, then refuse rather than run a missing image.
     docker image inspect "$ref" >/dev/null 2>&1 || each i_build || true
     docker image inspect "$ref" >/dev/null 2>&1 || { say "build left no $ref; retrying once"; each i_build || true; }
-    docker image inspect "$ref" >/dev/null 2>&1 || die "cannot build $ref; $verb did not run on $ENV"
+    if ! docker image inspect "$ref" >/dev/null 2>&1; then  # the run's log says why no case ran, so its report is not_run
+        mkdir -p "$PWD/.nucloud-logs/$ENV"
+        printf 'ERROR: failed to build %s; %s did not run on %s\n' "$ref" "$verb" "$ENV" >>"$PWD/.nucloud-logs/$ENV/setup.log"
+        die "cannot build $ref; $verb did not run on $ENV"
+    fi
     [[ -f nucloud-redact.py ]] || die "nucloud-redact.py is missing, so the output cannot be masked; restamp this repo (nucloud: make rollout ONLY=$(basename "$PWD"))"
     say "$verb on $ENV ($NUCLOUD_API_URL)"
     # The client is backgrounded so the trap runs on a signal; a killed client alone leaves the container calling the stage.
@@ -834,6 +842,10 @@ suite() { # suite <verb> <command...>: run a command of the suite image against 
     # parsed from. It is written beside the copied service logs only after they land, so no suite file replaces it.
     local client= code= rc=0 out=$logs/.$verb.out keep=$logs/$([[ $verb == test ]] && echo suite || echo "$verb").log
     trap 'trap "" HUP INT TERM; [[ -z $client ]] || kill "$client" 2>/dev/null || true; stop_suite; suite_logs "$logs"; mv -f "$out" "$keep" 2>/dev/null || true; rm -f "$code"; exit 143' HUP INT TERM
+    if [[ ${PORTAL_TARGET:-} == required ]] && ! python3 ./nucloud-portal.py install "$ENV" "$SUITE_CONTAINER"; then
+        docker rm -fv "$SUITE_CONTAINER" >/dev/null
+        die "cannot install the registered private portal account and service"
+    fi
     if [[ ${TARGET_BINDING:-} == required ]]; then
         if ! python3 ./nucloud-target.py install "$ENV" "$SUITE_CONTAINER"; then
             docker rm -fv "$SUITE_CONTAINER" >/dev/null

@@ -1,12 +1,12 @@
 # removed suite needs:device: writes through the API (cloud:apiwrites)
 # removed suite cloud:apiwrites: source discovery names ten actual pytest cases; suite is no executable case
-tests/dev-client-tests.py::test_01_get_device_id	cloud:apiwrites tier:unmeasured
-tests/dev-client-tests.py::test_02_get_resource	cloud:apiwrites tier:unmeasured
-tests/dev-client-tests.py::test_03_put_resource	cloud:apiwrites tier:unmeasured
-tests/dev-client-tests.py::test_04_subscribe_resource	cloud:apiwrites tier:unmeasured
-tests/dev-client-tests.py::test_05_factory_reset	cloud:apiwrites tier:unmeasured
-tests/dev-client-tests.py::test_06_update_device	cloud:apiwrites needs:update-service tier:unmeasured
-tests/read-only-tests.py::test_get_device	cloud:read-only tier:unmeasured
-tests/read-only-tests.py::test_get_missing_device	cloud:read-only tier:unmeasured
-tests/read-only-tests.py::test_get_update_campaigns	cloud:read-only needs:update-service tier:unmeasured
-tests/read-only-tests.py::test_guard_refuses_a_write	kind:control needs:offline tier:unmeasured
+tests/dev-client-tests.py::test_01_get_device_id	api:devices cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api service:device-directory tier:unmeasured
+tests/dev-client-tests.py::test_02_get_resource	api:api-keys api:v2-device-requests api:v2-notification cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api service:iam service:mds tier:unmeasured
+tests/dev-client-tests.py::test_03_put_resource	api:v2-device-requests cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api service:mds tier:unmeasured
+tests/dev-client-tests.py::test_04_subscribe_resource	api:v2-device-requests api:v2-subscriptions cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api service:mds tier:unmeasured
+tests/dev-client-tests.py::test_05_factory_reset	api:devices api:v2-device-requests cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api service:device-directory service:mds tier:unmeasured
+tests/dev-client-tests.py::test_06_update_device	api:api-keys api:devices api:firmware-images api:v2-notification cloud:apiwrites feature:dev-client fixture:bootstrap fixture:connect-api needs:update-service service:device-directory service:iam service:mds service:update-service tier:unmeasured
+tests/read-only-tests.py::test_get_device	api:devices cloud:read-only feature:read-only service:device-directory tier:unmeasured
+tests/read-only-tests.py::test_get_missing_device	api:devices cloud:read-only feature:read-only service:device-directory tier:unmeasured
+tests/read-only-tests.py::test_get_update_campaigns	api:update-campaigns cloud:read-only feature:read-only needs:update-service service:update-service tier:unmeasured
+tests/read-only-tests.py::test_guard_refuses_a_write	feature:read-only kind:control needs:offline tier:unmeasured

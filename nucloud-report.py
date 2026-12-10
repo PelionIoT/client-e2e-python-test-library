@@ -107,6 +107,8 @@ def split_tags(value):
 
 def selection():
     env = {k: os.environ[k] for k in os.environ if (k in SELECTION_VARS or k.endswith('_PARTS')) and os.environ[k]}
+    if env.get('ACCOUNT') and env['ACCOUNT'] == os.environ.get('NUCLOUD_STAGE_ACCOUNT'):
+        del env['ACCOUNT']  # the stage's own account from ACCOUNTS in nucloud.env selects no cases
     tags, exclude = split_tags(os.environ.get('TAGS')), split_tags(os.environ.get('EXCLUDE_TAGS'))
     env.pop('TAGS', None), env.pop('EXCLUDE_TAGS', None)
     return {'tags': tags, 'exclude_tags': exclude, 'default': not (tags or exclude or env), 'env': env}
@@ -167,7 +169,11 @@ def run_cases(text, stage, since, exit_code, outcome, ms):
         verdict = 'pass' if exit_code == 0 and outcome == 'completed' else 'fail'
         return [{'id': f'suite.{stage}', 'verdict': verdict, 'duration_ms': ms,
                  'message': f'the output names no case; its summary: {s[0]} passed, {s[1]} failed, {s[2]} errors, {s[3]} skipped'}], outcome
-    if not rows:  # a parser that finds nothing gives a report outside the standard, which is never sent
+    if not rows and (exit_code != 0 or outcome != 'completed'):  # failed before any case: one not-run case says why
+        errors = [l.strip() for l in text.splitlines() if re.match(r'\s*(error|fatal|setup)\b', l, re.I)]
+        why = errors[-1] if errors else f'the run exited {exit_code} before naming any case'
+        return [{'id': f'suite.{stage}', 'verdict': 'not_run', 'duration_ms': 0, 'message': why[:500]}], 'not_run'
+    if not rows:  # a passing run whose output names no case gives a report outside the standard, which is never sent
         return [], outcome
     merged = {}
     for r in rows:

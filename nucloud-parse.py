@@ -428,7 +428,8 @@ def detail(message='', excerpt='', output='', attempts=0, started_at=''):
 def case_details(text, verdicts):
     """{case key of case_verdicts(): detail} from what a log prints about a case beyond its verdict: pytest's failure
     sections (the `>` and `E` lines, captured output) and short summary reason, pytest-rerunfailures' RERUN lines,
-    behave's failing step and its assertion, and the indented lines under a Go `--- FAIL:`."""
+    behave's failing step and its assertion (printed by behave or logged by `[ BDD ]` hooks), a `BDD_RESULT` line's
+    reason, and the indented lines under a Go `--- FAIL:`."""
     out = {}
 
     def put(key, **kw):
@@ -448,10 +449,22 @@ def case_details(text, verdicts):
         parts = k.split('::')[1:]
         for name in {parts[-1], '.'.join(parts)} if parts else ():
             keys.setdefault(name, []).append(k)
-    for name, block in re.findall(r'^_{3,} (\S.*?) _{3,}\n(.*?)(?=^_{3,} \S|^={3,}|\Z)', text, re.M | re.S):
-        hits = keys.get(name.strip(), [])
+    heads = [m for m in re.finditer(r'^_+ (\S.*?) _+$', text, re.M) if m.group(1).strip() in keys]  # a long name gets one `_`
+    ends = sorted([m.start() for m in heads] + [m.start() for m in re.finditer(r'^={3,}', text, re.M)] + [len(text)])
+    failed_at, used = {}, set()
+    for m in heads:
+        hits = keys[m.group(1).strip()]
+        if len(hits) > 1:  # one name in several files: sections print in run order, each after its case's FAILED line
+            for k in hits:
+                if k not in failed_at and str(verdicts[k]).lower().startswith(('fail', 'error')):
+                    line = re.search(rf'^{re.escape(k)}(?: <- \S+)? (?:FAILED|ERROR)\b', text, re.M)
+                    failed_at[k] = line.start() if line else -1
+            hits = sorted((k for k in hits if k not in used and 0 <= failed_at.get(k, -1) < m.start()), key=failed_at.get)[:1]
         if len(hits) != 1:
             continue
+        used.add(hits[0])
+        block = text[m.end():next(e for e in ends if e > m.start())]
+        block = re.split(r'^\S+::\S+.* (?:PASSED|FAILED|ERROR|SKIPPED)\b', block, maxsplit=1, flags=re.M)[0]  # instafail: the run goes on
         lines = block.split('\n')
         excerpt = '\n'.join(l for l in lines if re.match(r'^(>|E ) ?', l) or re.match(r'^\S+\.py:\d+: ', l))
         captured = re.findall(r'^-{3,} Captured (?:stdout|stderr|log) call -{3,}\n(.*?)(?=^-{3,} |\Z)', block, re.M | re.S)
@@ -472,6 +485,22 @@ def case_details(text, verdicts):
             m = re.search(r'Assertion Failed: (.+)', body) or re.search(r'^\s*(\w+(?:Error|Exception): .+)$', body, re.M)
             for key in [k for k in verdicts if k == 'behave::' + name or k.endswith('::' + name)]:
                 put(key, message=m.group(1) if m else step.group(1).strip(), excerpt=step.group(1) + '\n' + body)
+    for line in re.findall(r'^BDD_RESULT (\{.*\})\s*$', text, re.M):  # the BDD process runner's reason for a case that did not pass
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if j.get('id') and j.get('result') != 'passed' and j.get('reason'):
+            put('bdd::' + j['id'], message=str(j['reason']))
+    # a behave run whose hooks log `[ BDD ] func::after_scenario --> === End scenario <name> , Status=Status.failed ===`:
+    # the failing step is the `after_step --> <step> *** FAILED ***` line before it, the traceback the indented lines after
+    for m in re.finditer(r'func::after_scenario --> =+ End scenario (.+?) ?, Status=Status\.(?:failed|error)\w* =+\n((?:[ \t]+\S.*\n)*)', text):
+        name, trace = m.group(1).strip(), m.group(2)
+        steps = re.findall(r'func::after_step --> (.+?) \*\*\* FAILED \*\*\*', text[max(0, m.start() - 4000):m.start()])
+        last = trace.strip().split('\n')[-1].strip() if trace.strip() else ''
+        why = ': '.join(x for x in (steps[-1].strip() if steps else '', last) if x)
+        for key in [k for k in verdicts if k == 'behave::' + name or k.endswith('::' + name)]:
+            put(key, message=why, excerpt='\n'.join(x for x in (steps[-1].strip() if steps else '', trace.rstrip()) if x))
     return out
 
 
@@ -541,8 +570,9 @@ def merge_report(rows, reported, inv, reports, base):
 
 
 def match(logged, inventory):
-    """The inventory id a logged case id names: equal, the same path::name under a different root, or a
-    bare module::name whose module is the inventory file's basename; a [param] suffix is dropped."""
+    """The inventory id a logged case id names: equal, the same path::name under a different root, a JUnit
+    package.Class::method whose class file the inventory names, or a bare module::name whose module is the
+    inventory file's basename; a [param] suffix is dropped."""
     base = re.sub(r'\[.*\]$', '', logged)
     if base in inventory:
         return base
@@ -558,6 +588,12 @@ def match(logged, inventory):
         name = logged[4:].split('/')[0]
         hits = [k for k in inventory if k.endswith('::' + name)]
         return hits[0] if len(hits) == 1 else None
+    if '::' in base and '/' not in base.split('::', 1)[0] and '.' in base.split('::', 1)[0]:
+        cls, name = base.split('::', 1)  # JUnit names the class: com.x.FooTest::bar is <module>/src/test/java/com/x/FooTest.java::bar
+        tail = cls.replace('.', '/') + '.java::' + name
+        hits = [k for k in inventory if k == tail or k.endswith('/' + tail)]
+        if len(hits) == 1:
+            return hits[0]
     if '::' in base and '/' not in base.split('::', 1)[0] and not base.split('::', 1)[0].endswith('.py'):
         module, name = base.split('::', 1)  # `PASS module::test[param]` lines name the module, not its file
         hits = [k for k in inventory if k.split('::', 1)[0].rsplit('/', 1)[-1] == module + '.py'
