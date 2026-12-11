@@ -378,7 +378,9 @@ def report_ms(repo, stage, since, snapshot=None):
 
 def report_verdicts(repo, stage, since, snapshot=None):
     """{classname::name: verdict} from the JUnit XML a run wrote, for cases its log prints no line for
-    (JUnitCore, surefire): <failure> fails, <error> is blocked, <skipped> is not_run, otherwise pass.
+    (JUnitCore, surefire): <failure> fails, <error> is blocked, <skipped> is not_run, otherwise pass. A testcase
+    whose status attribute is untested or skipped is not_run: behave writes one, with no child, for each scenario
+    it never started.
     robot output.xml gives {<suite file>::<test name>: verdict} from each test's status."""
     import xml.etree.ElementTree as ET
     out = {}
@@ -397,7 +399,8 @@ def report_verdicts(repo, stage, since, snapshot=None):
                     continue
                 key = (tc.get('classname') + '::' if tc.get('classname') else '') + tc.get('name')
                 v = ('fail' if tc.find('failure') is not None else 'blocked' if tc.find('error') is not None
-                     else 'not_run' if tc.find('skipped') is not None else 'pass')
+                     else 'not_run' if tc.find('skipped') is not None
+                     or (tc.get('status') or '').lower() in ('untested', 'skipped') else 'pass')
                 out.setdefault(key, v)
             for suite in tree.iter('suite'):  # robot output.xml: <suite source=...><test name=...><status status=PASS|FAIL|SKIP|NOT RUN>
                 src = os.path.basename(suite.get('source') or '') or suite.get('name') or ''
