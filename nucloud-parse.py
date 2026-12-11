@@ -231,6 +231,10 @@ def case_verdicts(text):
             continue
         if j.get('id'):
             out['bdd::' + j['id']] = {'passed': 'PASSED', 'failed': 'FAILED', 'error': 'ERROR', 'skipped': 'SKIPPED'}.get(j.get('result'), 'ERROR')
+    named = {k[len('bdd::'):].partition('::')[2] for k in out if k.startswith('bdd::')}
+    for k in [k for k in out if not k.startswith('bdd::') and '::' in k and k.split('::', 1)[1] in named
+              and (k.startswith('behave::') or k.split('::', 1)[0].endswith('.feature'))]:
+        del out[k]  # behave printed the scenario too; the BDD runner's line is its one verdict
     seen_ice = {}
     for table in ([] if out else re.split(r'^\| *Testcase +\| *Verdict +\|.*$', text, flags=re.M)[1:]):  # icetea results table, when no other line keyed the cases
         for name, v in re.findall(r'^\| (\S+) +\| +(pass|fail|inconclusive|skip) +\|', table.split('\n\n', 1)[0], re.M):

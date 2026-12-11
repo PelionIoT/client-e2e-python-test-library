@@ -167,8 +167,7 @@ absent_on = ["staging"]
 [tags."needs:device-insights"]
 default = "include"
 source  = "classifier"
-means   = "Calls Device Insights v3preview1 (insights-sessions, incidents, custom-metrics); staging routes it for tier 99 keys only, k3s-golden answers 404"
-absent_on = ["k3s-golden"]
+means   = "Calls Device Insights v3preview1 (insights-sessions, incidents, custom-metrics); staging and k3s-golden answer insights-sessions and incidents for tier 99 keys only (403 for lower tiers)"
 
 [tags."needs:enrollment-bulk"]
 default = "include"
@@ -209,8 +208,8 @@ absent_on = ["k3s-golden"]
 [tags."needs:factory-tool-download"]
 default = "include"
 source  = "classifier"
-means   = "Calls /downloads/fcu; factory-tool-download is deployed on neither stage (docs/testing/cloud-defects.md, Out of scope)"
-absent_on = ["staging", "k3s-golden"]
+means   = "Calls /downloads/fcu; k3s-golden serves it, staging does not deploy factory-tool-download (docs/testing/cloud-defects.md, Out of scope)"
+absent_on = ["staging"]
 
 [tags."needs:rcc"]
 default = "include"
@@ -221,8 +220,8 @@ absent_on = ["staging", "k3s-golden"]
 [tags."needs:dba-sda"]
 default = "include"
 source  = "classifier"
-means   = "Calls trust-anchors or ace-auth (DBA/SDA); deployed on neither stage (izuma-dm-platform 20261113T033551Z)"
-absent_on = ["staging", "k3s-golden"]
+means   = "Calls trust-anchors or ace-auth (DBA/SDA); staging deploys neither, k3s-golden runs secure-device-access-service"
+absent_on = ["staging"]
 
 [tags."needs:wms"]
 default = "include"
