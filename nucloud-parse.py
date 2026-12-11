@@ -252,7 +252,7 @@ def case_verdicts(text):
 
 def case_ms(text):
     """{logged case id: ms} from the per-case timings a log prints: pytest --durations (setup+call+teardown),
-    Go `--- PASS: name (0.12s)`, mocha/karma spec `✓ name (12ms)`."""
+    Go `--- PASS: name (0.12s)`, mocha/karma spec `✓ name (12ms)`, a `BDD_RESULT` line's `ms`."""
     out = {}
     for sec, case in re.findall(r'^\s*([\d.]+)s (?:setup|call|teardown)\s+(\S+::[^\s\[]+(?:\[[^\n]*?\])?)\s*$', text, re.M):
         out[case] = out.get(case, 0) + float(sec) * 1000
@@ -260,6 +260,13 @@ def case_ms(text):
         out['go::' + case] = float(sec) * 1000
     for case, ms in re.findall(r'^ +[✓✗] (.+?) \((\d+) ?ms\)\s*$', text, re.M):
         out['spec::' + case] = float(ms)
+    for line in re.findall(r'^BDD_RESULT (\{.*\})\s*$', text, re.M):  # the BDD process runner's `ms`, from the scenario's JUnit time
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if j.get('id') and isinstance(j.get('ms'), (int, float)) and not isinstance(j['ms'], bool):
+            out['bdd::' + j['id']] = float(j['ms'])
     return {k: int(round(v)) for k, v in out.items()}
 
 
@@ -433,7 +440,7 @@ def case_details(text, verdicts):
     """{case key of case_verdicts(): detail} from what a log prints about a case beyond its verdict: pytest's failure
     sections (the `>` and `E` lines, captured output) and short summary reason, pytest-rerunfailures' RERUN lines,
     behave's failing step and its assertion (printed by behave or logged by `[ BDD ]` hooks), a `BDD_RESULT` line's
-    reason, and the indented lines under a Go `--- FAIL:`."""
+    `message` (else its `reason`) and `excerpt`, and the indented lines under a Go `--- FAIL:`."""
     out = {}
 
     def put(key, **kw):
@@ -494,8 +501,8 @@ def case_details(text, verdicts):
             j = json.loads(line)
         except ValueError:
             continue
-        if j.get('id') and j.get('result') != 'passed' and j.get('reason'):
-            put('bdd::' + j['id'], message=str(j['reason']))
+        if j.get('id') and j.get('result') != 'passed' and (j.get('message') or j.get('reason')):
+            put('bdd::' + j['id'], message=str(j.get('message') or j['reason']), excerpt=str(j.get('excerpt') or ''))
     # a behave run whose hooks log `[ BDD ] func::after_scenario --> === End scenario <name> , Status=Status.failed ===`:
     # the failing step is the `after_step --> <step> *** FAILED ***` line before it, the traceback the indented lines after
     for m in re.finditer(r'func::after_scenario --> =+ End scenario (.+?) ?, Status=Status\.(?:failed|error)\w* =+\n((?:[ \t]+\S.*\n)*)', text):

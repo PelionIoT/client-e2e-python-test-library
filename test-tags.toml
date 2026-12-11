@@ -226,8 +226,8 @@ absent_on = ["staging"]
 [tags."needs:wms"]
 default = "include"
 source  = "classifier"
-means   = "Calls WMS pdm-workflow-definitions; deployed on neither stage (izuma-dm-platform 20261113T033551Z)"
-absent_on = ["staging", "k3s-golden"]
+means   = "Calls WMS (pdm-workflows, pdm-workflow-definitions); k3s-golden runs wms, staging does not deploy it"
+absent_on = ["staging"]
 
 [tags."needs:manufacturing-statistics"]
 default = "include"
